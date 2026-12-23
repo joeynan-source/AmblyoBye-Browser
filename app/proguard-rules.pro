@@ -1,0 +1,2 @@
+-keep class com.amblyobye.browser.NativeBridge { *; }
+-keep class com.amblyobye.browser.MainActivity { *; }

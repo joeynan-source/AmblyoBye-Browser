@@ -1,0 +1,16 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Compiled APKs (upload these to GitHub Releases instead of git history)
+*.apk
+*.aab
