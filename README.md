@@ -1,6 +1,7 @@
 # AmblyoBye Browser (Meta Quest 弱視訓練 VR 瀏覽器)
 
-基於開源專案 [alexmuraru27/AmblyoBye](https://github.com/alexmuraru27/AmblyoBye) 的雙眼分視（Dichoptic）弱視訓練原理，以 **原生 Android (Kotlin) + OpenXR (C++ / OpenGL ES) + Chromium WebView** 打造的 Meta Quest 獨立 VR 瀏覽器，可直接觀看 YouTube、Bilibili、巴哈姆特動畫瘋等網路影片，同時進行弱視訓練。
+本專案受開源弱視訓練專案 alexmuraru27/AmblyoBye（作者 @alexmuraru27）啟發並延伸實作，將雙眼分視動態遮罩訓練結合原生 VR 網頁瀏覽器，可直接觀看 YouTube、Bilibili、巴哈姆特動畫瘋等網路影片並同步進行弱視訓練。
+Inspired by and built upon the dichoptic amblyopia therapy concepts of alexmuraru27/AmblyoBye by @alexmuraru27. Full credit and gratitude to the original author.
 
 ## 主要功能
 
