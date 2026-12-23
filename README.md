@@ -36,6 +36,6 @@ Inspired by and built upon the dichoptic amblyopia therapy concepts of alexmurar
 1. 使用 **SideQuest** 直接拖曳安裝編譯好的 `AmblyoByeBrowser-v1.0.2.apk`。
 2. 或接上 USB 線後在終端機執行：
    ```powershell
-   D:\Android\sdk\platform-tools\adb.exe install -r AmblyoByeBrowser-v1.0.0.apk
+   D:\Android\sdk\platform-tools\adb.exe install -r AmblyoByeBrowser-v1.0.2.apk
    ```
 3. 安裝後，在 Quest 頭顯內的 **應用程式庫 → 未知來源 (Unknown Sources)** 找到 **AmblyoBye Browser** 啟動即可。
