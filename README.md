@@ -1,13 +1,22 @@
 # AmblyoBye Browser (Meta Quest 弱視訓練 VR 瀏覽器)
 
-基於開源專案 [alexmuraru27/AmblyoBye](https://github.com/alexmuraru27/AmblyoBye) 的雙眼分視（Dichoptic）弱視訓練原理，以 **原生 Android (Kotlin) + OpenXR (C++ / OpenGL ES) + Chromium WebView** 打造的 Meta Quest 獨立 VR 瀏覽器，可直接觀看 YouTube、Bilibili、巴哈姆特動畫瘋等網路影片，同時進行弱視訓練。
+> **致謝與引用 / Credits & Attribution**  
+> 本專案的雙眼分視弱視訓練概念、動態斑塊遮罩（Dichoptic Blob Mask）與訓練參數設計，係受開源專案 **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)**（作者：**[@alexmuraru27](https://github.com/alexmuraru27)**）啟發並延伸實作。特此向原開發者致敬與感謝其對弱視訓練開源社群的貢獻！  
+>
+> *This project is inspired by and builds upon the dichoptic amblyopia therapy concepts and dynamic blob-mask design of the open-source project **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)** by **[@alexmuraru27](https://github.com/alexmuraru27)**. Full credit and sincere gratitude to the original author for sharing this work with the community.*
+
+---
+
+## 專案簡介
+
+**AmblyoBye Browser** 是專為 **Meta Quest 2 / 3 / 3S** 打造的原生 Android + OpenXR + Chromium WebView 獨立 VR 瀏覽器，讓使用者能直接觀看 **YouTube、Bilibili、巴哈姆特動畫瘋**等網路影片，同時進行雙眼分視（Dichoptic）弱視訓練。
 
 ## 主要功能
 
 1. **VR 網頁瀏覽器**
    - 支援 YouTube、Bilibili、巴哈姆特動畫瘋、Google 等網頁與 HTML5 全螢幕影片播放。
-   - 內建常用影音一鍵書籤、網址列、虛擬鍵盤、電腦版／行動版切換。
-   - 雙手 Quest Touch 控制器雷射指標點擊、拖曳，指向影片畫面推動搖桿可捲動網頁。
+   - 內建常用影音一鍵書籤、網址列、虛擬鍵盤（點選網頁搜尋框會自動彈出並切換為「網頁搜尋欄」輸入模式）、電腦版／行動版切換。
+   - 雙手 Quest Touch 控制器雷射指標點擊與拖曳，指向影片畫面推動搖桿可捲動網頁。
 
 2. **AmblyoBye 雙眼分視弱視訓練引擎**
    - **互補動態斑塊遮罩（Complementary Gradient Noise Blob Mask）**：在左眼與右眼分別顯示互補的動態斑塊遮罩，強迫大腦同時整合雙眼視覺訊號。
@@ -32,9 +41,30 @@
 
 ## 安裝至 Meta Quest
 
-1. 使用 **SideQuest** 直接拖曳安裝編譯好的 `AmblyoByeBrowser-v1.0.0.apk`。
-2. 或接上 USB 線後在終端機執行：
+1. 前往本專案的 **Releases** 頁面下載最新版 `AmblyoByeBrowser-v1.0.2.apk`。
+2. 使用 **SideQuest** 直接拖曳安裝，或透過 USB 連接電腦執行：
    ```powershell
-   D:\Android\sdk\platform-tools\adb.exe install -r AmblyoByeBrowser-v1.0.0.apk
+   adb install -r AmblyoByeBrowser-v1.0.2.apk
    ```
 3. 安裝後，在 Quest 頭顯內的 **應用程式庫 → 未知來源 (Unknown Sources)** 找到 **AmblyoBye Browser** 啟動即可。
+
+---
+
+## 引用與參考文獻 / References & Credits
+
+- **原開源專案 Original Project**: [alexmuraru27/AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)
+- **相關臨床研究 Research Papers**（同原專案引用）:
+  - Sauvan, L., Stolowy, N., Denis, D., Matonti, F., Chavane, F., Hess, R. F., & Reynaud, A. (2019). *Contribution of Short-Time Occlusion of the Amblyopic Eye to a Passive Dichoptic Video Treatment for Amblyopia beyond the Critical Period*. Neural Plasticity, 2019. [DOI: 10.1155/2019/6208414](https://doi.org/10.1155/2019/6208414)
+  - S. Boniquet-Sanchez, N. Sabater-Cruz (2019). *Current Management of Amblyopia with New Technologies for Binocular Treatment*. [DOI: 10.3390/vision5020031](https://doi.org/10.3390/vision5020031)
+  - C. Lunghi, M. Berchicci, M. Concetta Morrone, F. Di Russo (2015). *Short-term monocular deprivation alters early components of visual evoked potentials*. [DOI: 10.1113/JP270950](https://doi.org/10.1113/JP270950)
+
+## ⚠️ 免責聲明 / Disclaimer
+
+本軟體僅供輔助訓練與技術研究用途，**不能取代專業眼科醫師的診斷與治療建議**。若您同時有斜視（Strabismus）或其他眼疾，雙眼訓練可能引起複視（Diplopia）等不適，使用前請務必諮詢合格眼科專業人員。
+
+*This software is intended for educational and auxiliary use under the guidance of a qualified eye care professional. It is not a substitute for professional medical advice, diagnosis, or treatment.*
+
+## 📄 授權條款 / License
+
+本專案為獨立開發的非官方延伸專案，採 **Apache License 2.0** 授權，詳見 [LICENSE](LICENSE)。  
+Copyright 2026 `joeynan@gmail.com`
