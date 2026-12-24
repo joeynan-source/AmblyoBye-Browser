@@ -1,6 +1,8 @@
 AmblyoBye Browser
 Copyright 2026 joeynan@gmail.com
 
-This product is an independent open-source VR browser for Meta Quest,
-inspired by the dichoptic amblyopia therapy concepts of AmblyoBye
-(https://github.com/alexmuraru27/AmblyoBye).
+This software is an independent, unofficial open-source VR browser for Meta Quest,
+written entirely from scratch and containing no code or assets from AmblyoBye.
+It is inspired by published dichoptic amblyopia therapy research and the open-source
+project AmblyoBye (https://github.com/alexmuraru27/AmblyoBye), and is not affiliated
+with or endorsed by its author.

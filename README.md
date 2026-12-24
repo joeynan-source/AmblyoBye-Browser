@@ -4,10 +4,10 @@
 [![Version](https://img.shields.io/badge/version-1.0.2-green.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
 [![Platform](https://img.shields.io/badge/Meta_Quest-2%20%7C%203%20%7C%203S-purple.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
 
-> **致謝與引用 / Credits & Attribution**  
-> 本專案的雙眼分視弱視訓練概念、動態斑塊遮罩（Dichoptic Blob Mask）與訓練參數設計，係受開源專案 **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)**（作者：**[@alexmuraru27](https://github.com/alexmuraru27)**）啟發並延伸實作。特此向原開發者致敬與感謝其對弱視訓練開源社群的貢獻！  
+> **致謝與獨立開發聲明 / Acknowledgements & Independence Notice**  
+> 本專案為**獨立從零開發**的開源專案，採用原生 Android（Kotlin / C++ OpenXR / Chromium WebView）全新撰寫，**未複製或包含任何原專案的程式碼與素材**。本專案的雙眼分視動態遮罩概念受公開臨床研究與開源專案 **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)**（作者：**[@alexmuraru27](https://github.com/alexmuraru27)**）啟發；特此致敬並感謝原作者對弱視訓練開源社群的貢獻。本專案與原專案無官方隸屬或授權關係。  
 >
-> *This project is inspired by and builds upon the dichoptic amblyopia therapy concepts and dynamic blob-mask design of the open-source project **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)** by **[@alexmuraru27](https://github.com/alexmuraru27)**. Full credit and sincere gratitude to the original author for sharing this work with the community.*
+> *This is an independent, unofficial open-source project written entirely from scratch using native Android (Kotlin, C++ OpenXR, and Chromium WebView). It contains no source code or assets from the original AmblyoBye repository and is not affiliated with or endorsed by its author. The dichoptic dynamic blob-mask concept is inspired by published clinical research and the open-source project **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)** by **[@alexmuraru27](https://github.com/alexmuraru27)**, to whom we express our sincere gratitude for inspiring this work.*
 
 ---
 
