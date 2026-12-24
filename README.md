@@ -1,5 +1,9 @@
 # AmblyoBye Browser (Meta Quest 弱視訓練 VR 瀏覽器)
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.0.2-green.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
+[![Platform](https://img.shields.io/badge/Meta_Quest-2%20%7C%203%20%7C%203S-purple.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
+
 > **致謝與引用 / Credits & Attribution**  
 > 本專案的雙眼分視弱視訓練概念、動態斑塊遮罩（Dichoptic Blob Mask）與訓練參數設計，係受開源專案 **[AmblyoBye](https://github.com/alexmuraru27/AmblyoBye)**（作者：**[@alexmuraru27](https://github.com/alexmuraru27)**）啟發並延伸實作。特此向原開發者致敬與感謝其對弱視訓練開源社群的貢獻！  
 >
