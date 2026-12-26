@@ -39,8 +39,9 @@ class VrBrowserPresentation(
     private var pointerDownTime: Long = 0L
 
     companion object {
-        const val WIDTH = 1920
-        const val HEIGHT = 1080
+        const val WIDTH = 3840
+        const val HEIGHT = 2160
+        const val DENSITY_DPI = 480
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         private const val MOBILE_UA =
@@ -261,7 +262,11 @@ class VrBrowserPresentation(
                     var nextVal = cur.slice(0, start) + ch + cur.slice(end);
                     if (setter) setter.call(el, nextVal); else el.value = nextVal;
                     try { el.setSelectionRange(start + ch.length, start + ch.length); } catch(e) {}
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    try {
+                        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+                    } catch(e) {
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
                     el.dispatchEvent(new Event('change', { bubbles: true }));
                 } else if (el.isContentEditable) {
                     document.execCommand('insertText', false, ch);
@@ -360,8 +365,9 @@ class VrBrowserPresentation(
 
     fun injectScroll(deltaX: Float, deltaY: Float) {
         if (customView != null) return
-        val scrollStepX = (-deltaX * 45f).toInt()
-        val scrollStepY = (-deltaY * 65f).toInt()
+        val scale = WIDTH / 1920f
+        val scrollStepX = (-deltaX * 45f * scale).toInt()
+        val scrollStepY = (-deltaY * 65f * scale).toInt()
         if (scrollStepX != 0 || scrollStepY != 0) {
             webView.scrollBy(scrollStepX, scrollStepY)
         }

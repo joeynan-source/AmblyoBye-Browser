@@ -2,8 +2,10 @@ package com.amblyobye.browser
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Display
 import android.view.Gravity
 import android.view.InputDevice
@@ -39,10 +41,12 @@ class VrControlPresentation(
     }
 
     private enum class KeyboardTarget { URL_BAR, WEB_INPUT }
+    private enum class InputMode { ZHUYIN, ENGLISH, SYMBOLS }
 
     companion object {
         const val WIDTH = 1400
         const val HEIGHT = 640
+        private const val CANDIDATES_PER_PAGE = 9
     }
 
     private lateinit var tvUrlInput: TextView
@@ -65,20 +69,34 @@ class VrControlPresentation(
     private lateinit var tvScreenSize: TextView
     private lateinit var seekScreenSize: SeekBar
 
+    private lateinit var zhuyinEngine: ZhuyinImeEngine
+
     private var urlBuffer: StringBuilder = StringBuilder(settings.lastUrl)
     private var webInputPreview: StringBuilder = StringBuilder()
     private var keyboardTarget: KeyboardTarget = KeyboardTarget.URL_BAR
+    private var inputMode: InputMode = InputMode.ZHUYIN
     private var shiftEnabled = false
     private var keyboardVisible = false
     private var pointerDownTime = 0L
+
     private var tvKeyboardModeBanner: TextView? = null
     private var btnSwitchKbTarget: Button? = null
-    private var letterButtons: MutableList<Button> = mutableListOf()
+    private var candidateRow: LinearLayout? = null
+    private var tvComposing: TextView? = null
+    private var btnCandPrev: Button? = null
+    private var btnCandNext: Button? = null
+    private var candidateButtons: MutableList<Button> = mutableListOf()
+    private var keyboardRowsContainer: LinearLayout? = null
+
+    private var currentCandidates: List<String> = emptyList()
+    private var candidatePage: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window?.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         setContentView(R.layout.presentation_control)
+
+        zhuyinEngine = ZhuyinImeEngine.loadFromAssets(context)
 
         bindViews()
         setupBrowserButtons()
@@ -117,14 +135,34 @@ class VrControlPresentation(
         findViewById<Button>(R.id.btnRecenter).setOnClickListener { listener.onRecenterScreen() }
 
         tvUrlInput.setOnClickListener {
+            flushPendingZhuyin()
             keyboardTarget = KeyboardTarget.URL_BAR
+            zhuyinEngine.syncContextFromText(urlBuffer.toString())
+            refreshCandidates(resetPage = true)
             updateKeyboardModeUi()
             toggleKeyboard(true)
         }
         findViewById<Button>(R.id.btnKeyboard).setOnClickListener {
+            if (keyboardVisible) {
+                flushPendingZhuyin()
+            } else {
+                val activeText = if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+                    webInputPreview.toString()
+                } else {
+                    urlBuffer.toString()
+                }
+                zhuyinEngine.syncContextFromText(activeText)
+                refreshCandidates(resetPage = true)
+                updateKeyboardModeUi()
+            }
             toggleKeyboard(!keyboardVisible)
         }
         findViewById<Button>(R.id.btnGo).setOnClickListener {
+            if (keyboardTarget == KeyboardTarget.URL_BAR) {
+                flushPendingZhuyin()
+            } else {
+                zhuyinEngine.clearComposing()
+            }
             toggleKeyboard(false)
             listener.onNavigateUrl(urlBuffer.toString())
         }
@@ -151,6 +189,7 @@ class VrControlPresentation(
     }
 
     private fun navigateBookmark(url: String) {
+        zhuyinEngine.clearAll()
         toggleKeyboard(false)
         setCurrentUrl(url)
         listener.onNavigateUrl(url)
@@ -268,48 +307,213 @@ class VrControlPresentation(
     }
 
     private fun buildVirtualKeyboard() {
-        val rows = listOf(
-            listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "/", "⌫"),
-            listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "."),
-            listOf("a", "s", "d", "f", "g", "h", "j", "k", "l", ":", "_"),
-            listOf("Shift", "z", "x", "c", "v", "b", "n", "m", "?", "=", "&"),
-            listOf("清空", "https://", ".com", "空格", "關閉鍵盤", "送出 / 搜尋")
-        )
-
         layoutKeyboard.removeAllViews()
-        letterButtons.clear()
+        candidateButtons.clear()
 
-        // Top mode banner so user clearly sees whether typing goes to Web Page Input or URL Bar
+        // 1. Top mode banner so user clearly sees whether typing goes to Web Page Input or URL Bar
         val bannerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                44
-            ).apply { setMargins(4, 0, 4, 6) }
+                46
+            ).apply { setMargins(4, 0, 4, 4) }
         }
         tvKeyboardModeBanner = TextView(context).apply {
             textSize = 15f
             setTextColor(0xFF38BDF8.toInt())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            setPadding(4, 0, 12, 0)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         btnSwitchKbTarget = Button(context).apply {
             textSize = 14f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundResource(R.drawable.bg_button)
-            layoutParams = LinearLayout.LayoutParams(220, 38)
+            isAllCaps = false
+            isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(18, 0, 18, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                42
+            )
             setOnClickListener {
+                flushPendingZhuyin()
                 keyboardTarget = if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
                     KeyboardTarget.URL_BAR
                 } else {
                     KeyboardTarget.WEB_INPUT
                 }
+                val activeText = if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+                    webInputPreview.toString()
+                } else {
+                    urlBuffer.toString()
+                }
+                zhuyinEngine.syncContextFromText(activeText)
+                refreshCandidates(resetPage = true)
                 updateKeyboardModeUi()
             }
         }
         bannerRow.addView(tvKeyboardModeBanner)
         bannerRow.addView(btnSwitchKbTarget)
         layoutKeyboard.addView(bannerRow)
+
+        // 2. Zhuyin composing & candidate bar (shown in ZHUYIN mode)
+        val candBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                48
+            ).apply { setMargins(2, 0, 2, 4) }
+        }
+        candidateRow = candBar
+
+        tvComposing = TextView(context).apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFCD34D.toInt())
+            setBackgroundResource(R.drawable.bg_input)
+            isSingleLine = true
+            includeFontPadding = false
+            setPadding(8, 0, 8, 0)
+            layoutParams = LinearLayout.LayoutParams(150, LinearLayout.LayoutParams.MATCH_PARENT)
+                .apply { setMargins(2, 2, 6, 2) }
+        }
+        candBar.addView(tvComposing)
+
+        for (i in 0 until CANDIDATES_PER_PAGE) {
+            val slotIndex = i
+            val candBtn = Button(context).apply {
+                text = ""
+                textSize = 19f
+                setTextColor(0xFFFFFFFF.toInt())
+                setBackgroundResource(R.drawable.bg_button)
+                isAllCaps = false
+                isSingleLine = true
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(4, 0, 4, 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    1f
+                ).apply { setMargins(3, 2, 3, 2) }
+                setOnClickListener { onCandidateSlotClicked(slotIndex) }
+            }
+            candidateButtons.add(candBtn)
+            candBar.addView(candBtn)
+        }
+
+        btnCandPrev = Button(context).apply {
+            text = "◀"
+            textSize = 16f
+            setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundResource(R.drawable.bg_button)
+            isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(54, LinearLayout.LayoutParams.MATCH_PARENT)
+                .apply { setMargins(4, 2, 2, 2) }
+            setOnClickListener {
+                if (candidatePage > 0) {
+                    candidatePage--
+                    renderCandidateBar()
+                }
+            }
+        }
+        btnCandNext = Button(context).apply {
+            text = "▶"
+            textSize = 16f
+            setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundResource(R.drawable.bg_button)
+            isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(54, LinearLayout.LayoutParams.MATCH_PARENT)
+                .apply { setMargins(2, 2, 2, 2) }
+            setOnClickListener {
+                val maxPage = ((currentCandidates.size - 1).coerceAtLeast(0)) / CANDIDATES_PER_PAGE
+                if (candidatePage < maxPage) {
+                    candidatePage++
+                    renderCandidateBar()
+                }
+            }
+        }
+        candBar.addView(btnCandPrev)
+        candBar.addView(btnCandNext)
+        layoutKeyboard.addView(candBar)
+
+        // 3. Container for the 5 key rows (rebuilt cleanly on mode switch)
+        val rowsContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        keyboardRowsContainer = rowsContainer
+        layoutKeyboard.addView(rowsContainer)
+
+        rebuildKeyRows()
+        refreshCandidates(resetPage = true)
+        updateKeyboardModeUi()
+    }
+
+    private fun rebuildKeyRows() {
+        val container = keyboardRowsContainer ?: return
+        container.removeAllViews()
+
+        candidateRow?.visibility = if (inputMode == InputMode.ZHUYIN) View.VISIBLE else View.GONE
+
+        val rows: List<List<String>> = when (inputMode) {
+            InputMode.ZHUYIN -> listOf(
+                // Standard Taiwan Daqian Zhuyin Layout (大千注音鍵盤)
+                listOf("ㄅ", "ㄉ", "ˇ", "ˋ", "ㄓ", "ˊ", "˙", "ㄚ", "ㄞ", "ㄢ", "ㄦ", "⌫"),
+                listOf("ㄆ", "ㄊ", "ㄍ", "ㄐ", "ㄔ", "ㄗ", "ㄧ", "ㄛ", "ㄟ", "ㄣ", "，"),
+                listOf("ㄇ", "ㄋ", "ㄎ", "ㄑ", "ㄕ", "ㄘ", "ㄨ", "ㄜ", "ㄠ", "ㄤ", "。"),
+                listOf("ㄈ", "ㄌ", "ㄏ", "ㄒ", "ㄖ", "ㄙ", "ㄩ", "ㄝ", "ㄡ", "ㄥ", "？"),
+                listOf("EN 英文", "123 符號", "清空", "一聲 / 空格", "關閉鍵盤", "送出 / 搜尋")
+            )
+            InputMode.ENGLISH -> listOf(
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "/", "⌫"),
+                listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "."),
+                listOf("a", "s", "d", "f", "g", "h", "j", "k", "l", ":", "_"),
+                listOf("Shift", "z", "x", "c", "v", "b", "n", "m", "?", "=", "&"),
+                listOf("注音", "123 符號", "https://", ".com", "空格", "清空", "關閉鍵盤", "送出 / 搜尋")
+            )
+            InputMode.SYMBOLS -> listOf(
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "⌫"),
+                listOf("，", "。", "、", "？", "！", "：", "；", "（", "）", "「", "」"),
+                listOf("『", "』", "【", "】", "《", "》", "—", "…", "～", "·", "‧"),
+                listOf("@", "#", "$", "%", "&", "*", "-", "+", "=", "/", "."),
+                listOf("注音", "EN 英文", "清空", "空格", "關閉鍵盤", "送出 / 搜尋")
+            )
+        }
 
         for (row in rows) {
             val rowLayout = LinearLayout(context).apply {
@@ -319,24 +523,62 @@ class VrControlPresentation(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     0,
                     1f
-                ).apply { setMargins(0, 3, 0, 3) }
+                ).apply { setMargins(0, 2, 0, 2) }
             }
 
             for (key in row) {
                 val weight = when (key) {
-                    "空格" -> 2.4f
-                    "送出 / 搜尋" -> 2.1f
-                    "關閉鍵盤", "https://", "⌫", "Shift" -> 1.4f
+                    "一聲 / 空格" -> 2.7f
+                    "空格" -> if (inputMode == InputMode.ENGLISH) 2.0f else 2.6f
+                    "送出 / 搜尋" -> 2.0f
+                    "關閉鍵盤", "EN 英文", "123 符號", "注音", "⌫", "Shift" -> 1.35f
+                    "https://", ".com", "清空" -> 1.15f
                     else -> 1f
                 }
+
+                val isToneKey = inputMode == InputMode.ZHUYIN &&
+                    key.length == 1 && ZhuyinImeEngine.isToneMark(key[0])
+
+                val displayLabel = if (inputMode == InputMode.ENGLISH &&
+                    shiftEnabled && key.length == 1 && key[0] in 'a'..'z'
+                ) {
+                    key.uppercase(Locale.US)
+                } else {
+                    key
+                }
+
                 val btn = Button(context).apply {
-                    text = key
-                    textSize = if (key.length > 2) 15f else 18f
-                    setTextColor(0xFFFFFFFF.toInt())
+                    text = displayLabel
+                    textSize = when {
+                        key.length > 3 -> 14f
+                        key.length > 1 -> 15f
+                        inputMode == InputMode.ZHUYIN -> 20f
+                        else -> 18f
+                    }
+                    setTextColor(
+                        when {
+                            key == "⌫" -> 0xFFFCA5A5.toInt()
+                            isToneKey -> 0xFFFCD34D.toInt()
+                            key == "注音" || key == "EN 英文" -> 0xFF7DD3FC.toInt()
+                            else -> 0xFFFFFFFF.toInt()
+                        }
+                    )
                     setBackgroundResource(
-                        if (key == "送出 / 搜尋") R.drawable.bg_button_accent else R.drawable.bg_button
+                        when {
+                            key == "送出 / 搜尋" -> R.drawable.bg_button_accent
+                            key == "Shift" && shiftEnabled -> R.drawable.bg_button_accent
+                            else -> R.drawable.bg_button
+                        }
                     )
                     isAllCaps = false
+                    isSingleLine = true
+                    includeFontPadding = false
+                    gravity = Gravity.CENTER
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = 0
+                    setPadding(4, 0, 4, 0)
                     layoutParams = LinearLayout.LayoutParams(
                         0,
                         LinearLayout.LayoutParams.MATCH_PARENT,
@@ -344,104 +586,276 @@ class VrControlPresentation(
                     ).apply { setMargins(3, 2, 3, 2) }
                     setOnClickListener { handleKeyPress(key) }
                 }
-                if (key.length == 1 && key[0] in 'a'..'z') {
-                    letterButtons.add(btn)
-                }
+
                 rowLayout.addView(btn)
             }
-            layoutKeyboard.addView(rowLayout)
+            container.addView(rowLayout)
         }
+    }
+
+    private fun refreshCandidates(resetPage: Boolean) {
+        currentCandidates = zhuyinEngine.getCandidates()
+        if (resetPage) {
+            candidatePage = 0
+        } else {
+            val maxPage = ((currentCandidates.size - 1).coerceAtLeast(0)) / CANDIDATES_PER_PAGE
+            if (candidatePage > maxPage) candidatePage = maxPage
+        }
+        renderCandidateBar()
+    }
+
+    private fun renderCandidateBar() {
+        val composing = zhuyinEngine.getComposingDisplay()
+        tvComposing?.apply {
+            if (composing.isNotEmpty()) {
+                text = composing
+                setTextColor(0xFFFCD34D.toInt())
+            } else if (zhuyinEngine.isShowingAssociations()) {
+                text = "聯想詞"
+                setTextColor(0xFF38BDF8.toInt())
+            } else {
+                text = "注音"
+                setTextColor(0xFF94A3B8.toInt())
+            }
+        }
+
+        val start = candidatePage * CANDIDATES_PER_PAGE
+        val isComposing = zhuyinEngine.isComposing()
+        for (i in candidateButtons.indices) {
+            val btn = candidateButtons[i]
+            val idx = start + i
+            if (idx < currentCandidates.size) {
+                val cand = currentCandidates[idx]
+                btn.text = cand
+                btn.textSize = when {
+                    cand.length >= 3 -> 14f
+                    cand.length == 2 -> 16f
+                    else -> 20f
+                }
+                btn.visibility = View.VISIBLE
+                btn.isEnabled = true
+                // Highlight the top candidate while composing Zhuyin
+                btn.setBackgroundResource(
+                    if (isComposing && idx == 0) R.drawable.bg_button_accent else R.drawable.bg_button
+                )
+            } else {
+                btn.text = ""
+                btn.visibility = View.INVISIBLE
+                btn.isEnabled = false
+            }
+        }
+
+        val maxPage = ((currentCandidates.size - 1).coerceAtLeast(0)) / CANDIDATES_PER_PAGE
+        val canPrev = candidatePage > 0
+        val canNext = candidatePage < maxPage && currentCandidates.size > CANDIDATES_PER_PAGE
+        btnCandPrev?.apply {
+            isEnabled = canPrev
+            alpha = if (canPrev) 1.0f else 0.35f
+        }
+        btnCandNext?.apply {
+            isEnabled = canNext
+            alpha = if (canNext) 1.0f else 0.35f
+        }
+    }
+
+    private fun onCandidateSlotClicked(slotIndex: Int) {
+        val idx = candidatePage * CANDIDATES_PER_PAGE + slotIndex
+        if (idx !in currentCandidates.indices) return
+        val chosen = currentCandidates[idx]
+        val result = zhuyinEngine.selectCandidate(chosen)
+        if (result.committedText.isNotEmpty()) {
+            commitTextToActiveTarget(result.committedText)
+        }
+        refreshCandidates(resetPage = true)
         updateKeyboardModeUi()
     }
 
-    private fun updateKeyboardModeUi() {
+    private fun commitTextToActiveTarget(text: String) {
+        if (text.isEmpty()) return
         if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
-            val preview = if (webInputPreview.isEmpty()) "（請直接點按下方鍵盤輸入）" else webInputPreview.toString()
-            tvKeyboardModeBanner?.text = "⌨ 正在輸入【網頁搜尋欄】：$preview"
-            btnSwitchKbTarget?.text = "切換為：輸入網址列"
+            webInputPreview.append(text)
+            listener.onWebTypeText(text)
         } else {
-            tvKeyboardModeBanner?.text = "🌐 正在輸入【上方網址列】（也可直接輸入關鍵字搜尋）"
-            btnSwitchKbTarget?.text = "切換為：輸入網頁欄位"
+            urlBuffer.append(text)
+        }
+        updateUrlDisplay()
+    }
+
+    private fun flushPendingZhuyin() {
+        val flushed = zhuyinEngine.flushTopCandidate()
+        if (flushed.isNotEmpty()) {
+            commitTextToActiveTarget(flushed)
+        }
+        refreshCandidates(resetPage = true)
+        updateUrlDisplay()
+    }
+
+    private fun updateUrlDisplay() {
+        val composing = if (keyboardTarget == KeyboardTarget.URL_BAR && zhuyinEngine.isComposing()) {
+            "[${zhuyinEngine.getComposingDisplay()}]"
+        } else {
+            ""
+        }
+        tvUrlInput.text = if (urlBuffer.isEmpty() && composing.isEmpty()) {
+            "請輸入網址或搜尋關鍵字..."
+        } else {
+            "${urlBuffer}$composing"
         }
     }
 
+    private fun updateKeyboardModeUi() {
+        val modeTag = when (inputMode) {
+            InputMode.ZHUYIN -> "注音"
+            InputMode.ENGLISH -> "英文"
+            InputMode.SYMBOLS -> "符號"
+        }
+        if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+            val composing = if (zhuyinEngine.isComposing()) {
+                "[${zhuyinEngine.getComposingDisplay()}]"
+            } else {
+                ""
+            }
+            val preview = if (webInputPreview.isEmpty() && composing.isEmpty()) {
+                "（請直接點按下方鍵盤輸入）"
+            } else {
+                "${webInputPreview}$composing"
+            }
+            tvKeyboardModeBanner?.text = "⌨ [$modeTag] 網頁搜尋欄：$preview"
+            btnSwitchKbTarget?.text = "切換為：輸入網址列"
+        } else {
+            tvKeyboardModeBanner?.text = "🌐 [$modeTag] 上方網址列（可輸入網址或中文關鍵字搜尋）"
+            btnSwitchKbTarget?.text = "切換為：輸入網頁欄位"
+        }
+        updateUrlDisplay()
+    }
+
     fun openWebKeyboard(currentFieldValue: String) {
+        zhuyinEngine.clearComposing()
         keyboardTarget = KeyboardTarget.WEB_INPUT
         webInputPreview.clear()
         webInputPreview.append(currentFieldValue)
+        zhuyinEngine.syncContextFromText(currentFieldValue)
+        refreshCandidates(resetPage = true)
         updateKeyboardModeUi()
         toggleKeyboard(true)
     }
 
+    private fun switchInputMode(targetMode: InputMode) {
+        if (inputMode == targetMode) return
+        flushPendingZhuyin()
+        inputMode = targetMode
+        rebuildKeyRows()
+        refreshCandidates(resetPage = true)
+        updateKeyboardModeUi()
+    }
+
     private fun handleKeyPress(key: String) {
-        if (key == "Shift") {
-            shiftEnabled = !shiftEnabled
-            for (b in letterButtons) {
-                val ch = b.text.toString()
-                b.text = if (shiftEnabled) ch.uppercase(Locale.US) else ch.lowercase(Locale.US)
+        when (key) {
+            "注音" -> {
+                switchInputMode(InputMode.ZHUYIN)
+                return
             }
-            return
-        }
-        if (key == "關閉鍵盤") {
-            toggleKeyboard(false)
-            return
+            "EN 英文" -> {
+                switchInputMode(InputMode.ENGLISH)
+                return
+            }
+            "123 符號" -> {
+                switchInputMode(InputMode.SYMBOLS)
+                return
+            }
+            "Shift" -> {
+                shiftEnabled = !shiftEnabled
+                rebuildKeyRows()
+                return
+            }
+            "關閉鍵盤" -> {
+                flushPendingZhuyin()
+                toggleKeyboard(false)
+                return
+            }
+            "送出 / 搜尋" -> {
+                flushPendingZhuyin()
+                toggleKeyboard(false)
+                if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+                    listener.onWebSubmitEnter()
+                } else {
+                    listener.onNavigateUrl(urlBuffer.toString())
+                }
+                return
+            }
+            "清空" -> {
+                if (zhuyinEngine.isComposing()) {
+                    zhuyinEngine.clearComposing()
+                } else {
+                    zhuyinEngine.clearAll()
+                    if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+                        webInputPreview.clear()
+                        listener.onWebClearInput()
+                    } else {
+                        urlBuffer.clear()
+                    }
+                }
+                refreshCandidates(resetPage = true)
+                updateKeyboardModeUi()
+                return
+            }
+            "⌫" -> {
+                val res = zhuyinEngine.inputBackspace()
+                if (!res.handledByIme) {
+                    if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+                        if (webInputPreview.isNotEmpty()) {
+                            webInputPreview.deleteCharAt(webInputPreview.length - 1)
+                        }
+                        listener.onWebBackspace()
+                    } else if (urlBuffer.isNotEmpty()) {
+                        urlBuffer.deleteCharAt(urlBuffer.length - 1)
+                    }
+                }
+                refreshCandidates(resetPage = true)
+                updateKeyboardModeUi()
+                return
+            }
+            "一聲 / 空格", "空格" -> {
+                if (inputMode == InputMode.ZHUYIN) {
+                    val res = zhuyinEngine.inputSpace()
+                    if (res.committedText.isNotEmpty()) {
+                        commitTextToActiveTarget(res.committedText)
+                    }
+                    refreshCandidates(resetPage = true)
+                    updateKeyboardModeUi()
+                } else {
+                    zhuyinEngine.clearAll()
+                    commitTextToActiveTarget(" ")
+                    updateKeyboardModeUi()
+                }
+                return
+            }
         }
 
-        if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
-            when (key) {
-                "⌫" -> {
-                    if (webInputPreview.isNotEmpty()) {
-                        webInputPreview.deleteCharAt(webInputPreview.length - 1)
-                    }
-                    listener.onWebBackspace()
-                }
-                "清空" -> {
-                    webInputPreview.clear()
-                    listener.onWebClearInput()
-                }
-                "空格" -> {
-                    webInputPreview.append(' ')
-                    listener.onWebTypeText(" ")
-                }
-                "送出 / 搜尋" -> {
-                    listener.onWebSubmitEnter()
-                    toggleKeyboard(false)
-                    return
-                }
-                else -> {
-                    val out = if (shiftEnabled && key.length == 1 && key[0] in 'a'..'z') {
-                        key.uppercase(Locale.US)
-                    } else key
-                    webInputPreview.append(out)
-                    listener.onWebTypeText(out)
-                }
+        // Zhuyin phonetic / tone input
+        if (inputMode == InputMode.ZHUYIN && key.length == 1 && ZhuyinImeEngine.isZhuyinKey(key[0])) {
+            val res = zhuyinEngine.inputZhuyinChar(key[0])
+            if (res.committedText.isNotEmpty()) {
+                commitTextToActiveTarget(res.committedText)
             }
+            refreshCandidates(resetPage = true)
             updateKeyboardModeUi()
             return
         }
 
-        // URL_BAR mode
-        when (key) {
-            "⌫" -> {
-                if (urlBuffer.isNotEmpty()) {
-                    urlBuffer.deleteCharAt(urlBuffer.length - 1)
-                }
-            }
-            "清空" -> urlBuffer.clear()
-            "空格" -> urlBuffer.append(' ')
-            "送出 / 搜尋" -> {
-                toggleKeyboard(false)
-                listener.onNavigateUrl(urlBuffer.toString())
-                return
-            }
-            else -> {
-                val out = if (shiftEnabled && key.length == 1 && key[0] in 'a'..'z') {
-                    key.uppercase(Locale.US)
-                } else key
-                urlBuffer.append(out)
-            }
+        // Punctuation, English letters, numbers, or URL shortcuts
+        if (zhuyinEngine.isComposing()) {
+            flushPendingZhuyin()
         }
-        tvUrlInput.text = if (urlBuffer.isEmpty()) "請輸入網址或搜尋關鍵字..." else urlBuffer.toString()
+        val out = if (inputMode == InputMode.ENGLISH && shiftEnabled && key.length == 1 && key[0] in 'a'..'z') {
+            key.uppercase(Locale.US)
+        } else {
+            key
+        }
+        zhuyinEngine.syncContextFromText("")
+        commitTextToActiveTarget(out)
+        refreshCandidates(resetPage = true)
+        updateKeyboardModeUi()
     }
 
     private fun toggleKeyboard(show: Boolean) {
@@ -453,7 +867,7 @@ class VrControlPresentation(
     fun setCurrentUrl(url: String) {
         urlBuffer.clear()
         urlBuffer.append(url)
-        tvUrlInput.text = url
+        updateUrlDisplay()
     }
 
     fun updateSessionSeconds(totalSeconds: Int) {

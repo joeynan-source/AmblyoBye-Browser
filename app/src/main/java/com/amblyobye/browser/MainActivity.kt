@@ -53,8 +53,8 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         setContentView(SurfaceView(this))
 
         settings = TherapySettings.load(this)
-        NativeBridge.nativeStart(this)
         pushSettingsToNative()
+        NativeBridge.nativeStart(this)
         mainHandler.postDelayed(timerRunnable, 1000L)
     }
 
@@ -140,7 +140,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
             val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
 
-            // 1. Main Browser VirtualDisplay (1920x1080)
+            // 1. Main Browser VirtualDisplay locked to 4K UHD (3840x2160 @ 480dpi)
             browserSurfaceTexture = SurfaceTexture(browserTexId).apply {
                 setDefaultBufferSize(VrBrowserPresentation.WIDTH, VrBrowserPresentation.HEIGHT)
                 setOnFrameAvailableListener { browserFrameAvailable.set(true) }
@@ -150,7 +150,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
                 "AmblyoByeBrowserDisplay",
                 VrBrowserPresentation.WIDTH,
                 VrBrowserPresentation.HEIGHT,
-                240,
+                VrBrowserPresentation.DENSITY_DPI,
                 browserSurface,
                 flags
             )

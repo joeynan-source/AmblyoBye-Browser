@@ -10,6 +10,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -38,6 +39,10 @@ struct TherapyState {
     float blobSoftness = 0.03f;
     float screenWidthMeters = 2.6f;
 };
+
+constexpr float kLockedBrowserTexWidth = 3840.0f;
+constexpr float kLockedBrowserTexHeight = 2160.0f;
+constexpr float kLockedXrRenderScale = 1.35f;
 
 struct SwapchainInfo {
     XrSwapchain handle = XR_NULL_HANDLE;
@@ -91,6 +96,8 @@ public:
 
     std::vector<XrViewConfigurationView> viewConfigViews;
     std::vector<SwapchainInfo> swapchains;
+    int64_t chosenSwapchainFormat = GL_SRGB8_ALPHA8;
+    float currentSwapchainScale = 1.0f;
 
     // Input Actions
     XrActionSet actionSet = XR_NULL_HANDLE;
@@ -390,28 +397,74 @@ private:
         std::vector<int64_t> formats(fmtCount);
         xrEnumerateSwapchainFormats(xrSession, fmtCount, &fmtCount, formats.data());
 
-        int64_t chosenFormat = GL_SRGB8_ALPHA8;
+        chosenSwapchainFormat = GL_SRGB8_ALPHA8;
         bool foundSrgb = false;
         for (int64_t f : formats) {
             if (f == GL_SRGB8_ALPHA8) { foundSrgb = true; break; }
         }
-        if (!foundSrgb && !formats.empty()) chosenFormat = formats[0];
+        if (!foundSrgb && !formats.empty()) chosenSwapchainFormat = formats[0];
 
+        if (!CreateSwapchains(kLockedXrRenderScale)) {
+            LOGW("4K supersampled swapchain creation failed, falling back to 1.0x");
+            if (!CreateSwapchains(1.0f)) {
+                return false;
+            }
+        }
+
+        InitActions();
+        LOGI("OpenXR initialized successfully! Views: %zu (%dx%d, %.2fx)",
+             swapchains.size(), swapchains[0].width, swapchains[0].height, currentSwapchainScale);
+        return true;
+    }
+
+    void DestroySwapchains() {
+        for (auto& sc : swapchains) {
+            if (sc.fbo) glDeleteFramebuffers(1, &sc.fbo);
+            if (sc.depthRbo) glDeleteRenderbuffers(1, &sc.depthRbo);
+            if (sc.handle != XR_NULL_HANDLE) xrDestroySwapchain(sc.handle);
+        }
+        swapchains.clear();
+    }
+
+    bool CreateSwapchains(float renderScale) {
+        DestroySwapchains();
+        const uint32_t viewCount = static_cast<uint32_t>(viewConfigViews.size());
+        if (viewCount == 0) return false;
+
+        const float clampedScale = std::max(0.8f, std::min(renderScale, 1.5f));
         swapchains.resize(viewCount);
+
         for (uint32_t i = 0; i < viewCount; ++i) {
+            uint32_t targetW = static_cast<uint32_t>(
+                std::lround(viewConfigViews[i].recommendedImageRectWidth * clampedScale)
+            );
+            uint32_t targetH = static_cast<uint32_t>(
+                std::lround(viewConfigViews[i].recommendedImageRectHeight * clampedScale)
+            );
+            if (viewConfigViews[i].maxImageRectWidth > 0) {
+                targetW = std::min(targetW, viewConfigViews[i].maxImageRectWidth);
+            }
+            if (viewConfigViews[i].maxImageRectHeight > 0) {
+                targetH = std::min(targetH, viewConfigViews[i].maxImageRectHeight);
+            }
+            // Align down to multiple of 4 for optimal Adreno GPU tiling
+            targetW = std::max<uint32_t>(64u, targetW & ~3u);
+            targetH = std::max<uint32_t>(64u, targetH & ~3u);
+
             XrSwapchainCreateInfo scInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
             scInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-            scInfo.format = chosenFormat;
+            scInfo.format = chosenSwapchainFormat;
             scInfo.sampleCount = 1;
-            scInfo.width = viewConfigViews[i].recommendedImageRectWidth;
-            scInfo.height = viewConfigViews[i].recommendedImageRectHeight;
+            scInfo.width = targetW;
+            scInfo.height = targetH;
             scInfo.faceCount = 1;
             scInfo.arraySize = 1;
             scInfo.mipCount = 1;
 
-            res = xrCreateSwapchain(xrSession, &scInfo, &swapchains[i].handle);
+            XrResult res = xrCreateSwapchain(xrSession, &scInfo, &swapchains[i].handle);
             if (XR_FAILED(res)) {
-                LOGE("xrCreateSwapchain failed: %d", res);
+                LOGE("xrCreateSwapchain failed (%ux%u): %d", targetW, targetH, res);
+                DestroySwapchains();
                 return false;
             }
             swapchains[i].width = static_cast<int32_t>(scInfo.width);
@@ -430,8 +483,9 @@ private:
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
         }
 
-        InitActions();
-        LOGI("OpenXR initialized successfully! Views: %u (%dx%d)", viewCount, swapchains[0].width, swapchains[0].height);
+        currentSwapchainScale = clampedScale;
+        LOGI("Created OpenXR swapchains (%.2fx): %dx%d per eye",
+             currentSwapchainScale, swapchains[0].width, swapchains[0].height);
         return true;
     }
 
@@ -710,6 +764,8 @@ private:
     }
 
     void RenderFrame(JNIEnv* env) {
+        if (swapchains.empty()) return;
+
         XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState frameState{XR_TYPE_FRAME_STATE};
         if (XR_FAILED(xrWaitFrame(xrSession, &waitInfo, &frameState))) return;
@@ -802,6 +858,8 @@ private:
                     glUniform2f(glGetUniformLocation(dichopticProg, "uBlobOffset"), blobOffsetX, blobOffsetY);
                     glUniform1f(glGetUniformLocation(dichopticProg, "uBlobSoftness"), curTherapy.blobSoftness);
                     glUniform2f(glGetUniformLocation(dichopticProg, "uCursorUv"), browserCursor.x, browserCursor.y);
+                    glUniform2f(glGetUniformLocation(dichopticProg, "uBrowserTexSize"),
+                                kLockedBrowserTexWidth, kLockedBrowserTexHeight);
 
                     glActiveTexture(GL_TEXTURE0);
                     glBindTexture(GL_TEXTURE_EXTERNAL_OES, browserTexId);
@@ -872,12 +930,7 @@ private:
     }
 
     void Cleanup() {
-        for (auto& sc : swapchains) {
-            if (sc.fbo) glDeleteFramebuffers(1, &sc.fbo);
-            if (sc.depthRbo) glDeleteRenderbuffers(1, &sc.depthRbo);
-            if (sc.handle != XR_NULL_HANDLE) xrDestroySwapchain(sc.handle);
-        }
-        swapchains.clear();
+        DestroySwapchains();
 
         if (browserTexId) glDeleteTextures(1, &browserTexId);
         if (controlTexId) glDeleteTextures(1, &controlTexId);
