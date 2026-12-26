@@ -54,7 +54,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
 
         settings = TherapySettings.load(this)
         pushSettingsToNative()
-        pushResolutionToNative()
         NativeBridge.nativeStart(this)
         mainHandler.postDelayed(timerRunnable, 1000L)
     }
@@ -141,22 +140,37 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
             val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
 
-            // 1. Main Browser VirtualDisplay (1080p / 2K / 4K configurable)
-            val res = settings.videoResolution
+            // 1. Main Browser VirtualDisplay locked to 4K UHD (3840x2160 @ 480dpi)
             browserSurfaceTexture = SurfaceTexture(browserTexId).apply {
-                setDefaultBufferSize(res.width, res.height)
+                setDefaultBufferSize(VrBrowserPresentation.WIDTH, VrBrowserPresentation.HEIGHT)
                 setOnFrameAvailableListener { browserFrameAvailable.set(true) }
             }
             browserSurface = Surface(browserSurfaceTexture)
             browserVirtualDisplay = dm.createVirtualDisplay(
                 "AmblyoByeBrowserDisplay",
-                res.width,
-                res.height,
-                res.densityDpi,
+                VrBrowserPresentation.WIDTH,
+                VrBrowserPresentation.HEIGHT,
+                VrBrowserPresentation.DENSITY_DPI,
                 browserSurface,
                 flags
             )
-            attachBrowserPresentation(settings.lastUrl, res)
+            browserVirtualDisplay?.display?.let { display ->
+                browserPresentation = VrBrowserPresentation(
+                    context = this,
+                    display = display,
+                    initialUrl = settings.lastUrl,
+                    desktopMode = settings.desktopMode,
+                    onUrlChanged = { url ->
+                        settings.lastUrl = url
+                        settings.save(this)
+                        controlPresentation?.setCurrentUrl(url)
+                    },
+                    onEditableFieldFocused = { currentText ->
+                        NativeBridge.nativeSetControlPanelVisible(true)
+                        controlPresentation?.openWebKeyboard(currentText)
+                    }
+                ).also { it.show() }
+            }
 
             // 2. Control & Therapy Panel VirtualDisplay (1400x640)
             controlSurfaceTexture = SurfaceTexture(controlTexId).apply {
@@ -183,49 +197,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to setup virtual displays", e)
         }
-    }
-
-    private fun attachBrowserPresentation(url: String, res: VideoResolution) {
-        browserVirtualDisplay?.display?.let { display ->
-            browserPresentation = VrBrowserPresentation(
-                context = this,
-                display = display,
-                initialUrl = url,
-                desktopMode = settings.desktopMode,
-                renderWidth = res.width,
-                renderHeight = res.height,
-                onUrlChanged = { changedUrl ->
-                    settings.lastUrl = changedUrl
-                    settings.save(this)
-                    controlPresentation?.setCurrentUrl(changedUrl)
-                },
-                onEditableFieldFocused = { currentText ->
-                    NativeBridge.nativeSetControlPanelVisible(true)
-                    controlPresentation?.openWebKeyboard(currentText)
-                }
-            ).also { it.show() }
-        }
-    }
-
-    private fun applyBrowserResolution(res: VideoResolution) {
-        val currentUrl = browserPresentation?.getCurrentUrl() ?: settings.lastUrl
-        Log.i(TAG, "Switching browser resolution to ${res.label} (${res.width}x${res.height} @ ${res.densityDpi}dpi, XR ${res.xrRenderScale}x)")
-
-        try {
-            browserPresentation?.destroyWebView()
-            browserPresentation?.dismiss()
-            browserPresentation = null
-
-            // Resize existing SurfaceTexture & VirtualDisplay in-place so GL external texture stays bound safely
-            browserSurfaceTexture?.setDefaultBufferSize(res.width, res.height)
-            browserVirtualDisplay?.resize(res.width, res.height, res.densityDpi)
-
-            attachBrowserPresentation(currentUrl, res)
-        } catch (e: Throwable) {
-            Log.e(TAG, "Failed to resize browser virtual display to ${res.label}", e)
-        }
-
-        pushResolutionToNative()
     }
 
     private fun teardownVirtualDisplays() {
@@ -261,15 +232,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         )
     }
 
-    private fun pushResolutionToNative() {
-        val res = settings.videoResolution
-        NativeBridge.nativeUpdateResolutionConfig(
-            browserTexWidth = res.width,
-            browserTexHeight = res.height,
-            xrRenderScale = res.xrRenderScale
-        )
-    }
-
     override fun onNavigateUrl(urlOrQuery: String) {
         browserPresentation?.loadUrlOrSearch(urlOrQuery)
     }
@@ -288,12 +250,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
 
     override fun onToggleDesktopMode(desktop: Boolean) {
         browserPresentation?.setDesktopMode(desktop)
-    }
-
-    override fun onResolutionChanged(resolution: VideoResolution) {
-        settings.videoResolution = resolution
-        settings.save(this)
-        applyBrowserResolution(resolution)
     }
 
     override fun onHidePanel() {

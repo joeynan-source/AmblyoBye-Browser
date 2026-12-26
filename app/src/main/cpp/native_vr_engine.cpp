@@ -38,10 +38,11 @@ struct TherapyState {
     float blobTimerSec = 5.0f;
     float blobSoftness = 0.03f;
     float screenWidthMeters = 2.6f;
-    float browserTexWidth = 1920.0f;
-    float browserTexHeight = 1080.0f;
-    float xrRenderScale = 1.0f;
 };
+
+constexpr float kLockedBrowserTexWidth = 3840.0f;
+constexpr float kLockedBrowserTexHeight = 2160.0f;
+constexpr float kLockedXrRenderScale = 1.35f;
 
 struct SwapchainInfo {
     XrSwapchain handle = XR_NULL_HANDLE;
@@ -73,7 +74,6 @@ public:
     std::atomic<bool> paused{false};
     std::atomic<bool> controlPanelVisible{true};
     std::atomic<bool> recenterRequested{true};
-    std::atomic<bool> swapchainRebuildRequested{false};
     std::thread renderThread;
 
     std::mutex therapyMutex;
@@ -404,13 +404,8 @@ private:
         }
         if (!foundSrgb && !formats.empty()) chosenSwapchainFormat = formats[0];
 
-        float initialScale = 1.0f;
-        {
-            std::lock_guard<std::mutex> lk(therapyMutex);
-            initialScale = therapy.xrRenderScale;
-        }
-        if (!CreateSwapchains(initialScale)) {
-            LOGW("Scaled swapchain creation failed, falling back to 1.0x");
+        if (!CreateSwapchains(kLockedXrRenderScale)) {
+            LOGW("4K supersampled swapchain creation failed, falling back to 1.0x");
             if (!CreateSwapchains(1.0f)) {
                 return false;
             }
@@ -769,19 +764,6 @@ private:
     }
 
     void RenderFrame(JNIEnv* env) {
-        if (swapchainRebuildRequested.exchange(false)) {
-            float targetScale = 1.0f;
-            {
-                std::lock_guard<std::mutex> lk(therapyMutex);
-                targetScale = therapy.xrRenderScale;
-            }
-            if (std::fabs(targetScale - currentSwapchainScale) > 0.01f) {
-                if (!CreateSwapchains(targetScale)) {
-                    LOGW("Dynamic swapchain rebuild failed (%.2fx), restoring 1.0x", targetScale);
-                    CreateSwapchains(1.0f);
-                }
-            }
-        }
         if (swapchains.empty()) return;
 
         XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
@@ -877,7 +859,7 @@ private:
                     glUniform1f(glGetUniformLocation(dichopticProg, "uBlobSoftness"), curTherapy.blobSoftness);
                     glUniform2f(glGetUniformLocation(dichopticProg, "uCursorUv"), browserCursor.x, browserCursor.y);
                     glUniform2f(glGetUniformLocation(dichopticProg, "uBrowserTexSize"),
-                                curTherapy.browserTexWidth, curTherapy.browserTexHeight);
+                                kLockedBrowserTexWidth, kLockedBrowserTexHeight);
 
                     glActiveTexture(GL_TEXTURE0);
                     glBindTexture(GL_TEXTURE_EXTERNAL_OES, browserTexId);
@@ -1058,28 +1040,6 @@ Java_com_amblyobye_browser_NativeBridge_nativeUpdateTherapyParams(
     gEngine.therapy.blobTimerSec = blobTimerSec;
     gEngine.therapy.blobSoftness = blobSoftness;
     gEngine.therapy.screenWidthMeters = screenWidthMeters;
-}
-
-JNIEXPORT void JNICALL
-Java_com_amblyobye_browser_NativeBridge_nativeUpdateResolutionConfig(
-    JNIEnv*, jobject,
-    jint browserTexWidth,
-    jint browserTexHeight,
-    jfloat xrRenderScale
-) {
-    bool needRebuild = false;
-    {
-        std::lock_guard<std::mutex> lk(gEngine.therapyMutex);
-        gEngine.therapy.browserTexWidth = static_cast<float>(browserTexWidth);
-        gEngine.therapy.browserTexHeight = static_cast<float>(browserTexHeight);
-        if (std::fabs(gEngine.therapy.xrRenderScale - xrRenderScale) > 0.01f) {
-            gEngine.therapy.xrRenderScale = xrRenderScale;
-            needRebuild = true;
-        }
-    }
-    if (needRebuild) {
-        gEngine.swapchainRebuildRequested.store(true);
-    }
 }
 
 JNIEXPORT void JNICALL

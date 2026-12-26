@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Display
 import android.view.Gravity
 import android.view.InputDevice
@@ -30,7 +31,6 @@ class VrControlPresentation(
         fun onForward()
         fun onReload()
         fun onToggleDesktopMode(desktop: Boolean)
-        fun onResolutionChanged(resolution: VideoResolution)
         fun onHidePanel()
         fun onRecenterScreen()
         fun onSettingsChanged(settings: TherapySettings)
@@ -52,7 +52,6 @@ class VrControlPresentation(
     private lateinit var tvUrlInput: TextView
     private lateinit var tvSessionTime: TextView
     private lateinit var btnDesktopMode: Button
-    private lateinit var btnResolution: Button
     private lateinit var btnToggleTherapy: Button
     private lateinit var layoutTherapy: LinearLayout
     private lateinit var layoutKeyboard: LinearLayout
@@ -110,7 +109,6 @@ class VrControlPresentation(
         tvUrlInput = findViewById(R.id.tvUrlInput)
         tvSessionTime = findViewById(R.id.tvSessionTime)
         btnDesktopMode = findViewById(R.id.btnDesktopMode)
-        btnResolution = findViewById(R.id.btnResolution)
         btnToggleTherapy = findViewById(R.id.btnToggleTherapy)
         layoutTherapy = findViewById(R.id.layoutTherapy)
         layoutKeyboard = findViewById(R.id.layoutKeyboard)
@@ -174,13 +172,6 @@ class VrControlPresentation(
             btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
             listener.onToggleDesktopMode(settings.desktopMode)
             listener.onSettingsChanged(settings)
-        }
-
-        btnResolution.setOnClickListener {
-            val nextRes = settings.videoResolution.next()
-            settings.videoResolution = nextRes
-            updateResolutionButtonUi()
-            listener.onResolutionChanged(nextRes)
         }
 
         findViewById<Button>(R.id.btnBookmarkYT).setOnClickListener {
@@ -284,24 +275,8 @@ class VrControlPresentation(
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         }
 
-    private fun updateResolutionButtonUi() {
-        val res = settings.videoResolution
-        btnResolution.text = "畫質：${res.label}"
-        btnResolution.setTextColor(
-            when (res) {
-                VideoResolution.FHD_1080P -> 0xFFE2E8F0.toInt()
-                VideoResolution.QHD_2K -> 0xFF7DD3FC.toInt()
-                VideoResolution.UHD_4K -> 0xFFFCD34D.toInt()
-            }
-        )
-        btnResolution.setBackgroundResource(
-            if (res == VideoResolution.UHD_4K) R.drawable.bg_button_accent else R.drawable.bg_button
-        )
-    }
-
     private fun syncUiFromSettings() {
         btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
-        updateResolutionButtonUi()
         btnToggleTherapy.text = if (settings.therapyEnabled) "弱視訓練：開啟中" else "弱視訓練：已暫停"
         btnToggleTherapy.setBackgroundResource(
             if (settings.therapyEnabled) R.drawable.bg_button_accent else R.drawable.bg_button
@@ -341,20 +316,35 @@ class VrControlPresentation(
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                38
+                46
             ).apply { setMargins(4, 0, 4, 4) }
         }
         tvKeyboardModeBanner = TextView(context).apply {
             textSize = 15f
             setTextColor(0xFF38BDF8.toInt())
             isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            setPadding(4, 0, 12, 0)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         btnSwitchKbTarget = Button(context).apply {
             textSize = 14f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundResource(R.drawable.bg_button)
-            layoutParams = LinearLayout.LayoutParams(220, 36)
+            isAllCaps = false
+            isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(18, 0, 18, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                42
+            )
             setOnClickListener {
                 flushPendingZhuyin()
                 keyboardTarget = if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
@@ -388,12 +378,14 @@ class VrControlPresentation(
         candidateRow = candBar
 
         tvComposing = TextView(context).apply {
-            textSize = 18f
+            textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(0xFFFCD34D.toInt())
             setBackgroundResource(R.drawable.bg_input)
             isSingleLine = true
+            includeFontPadding = false
+            setPadding(8, 0, 8, 0)
             layoutParams = LinearLayout.LayoutParams(150, LinearLayout.LayoutParams.MATCH_PARENT)
                 .apply { setMargins(2, 2, 6, 2) }
         }
@@ -407,7 +399,14 @@ class VrControlPresentation(
                 setTextColor(0xFFFFFFFF.toInt())
                 setBackgroundResource(R.drawable.bg_button)
                 isAllCaps = false
-                setPadding(2, 0, 2, 0)
+                isSingleLine = true
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(4, 0, 4, 0)
                 layoutParams = LinearLayout.LayoutParams(
                     0,
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -424,6 +423,14 @@ class VrControlPresentation(
             textSize = 16f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundResource(R.drawable.bg_button)
+            isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(54, LinearLayout.LayoutParams.MATCH_PARENT)
                 .apply { setMargins(4, 2, 2, 2) }
             setOnClickListener {
@@ -438,6 +445,14 @@ class VrControlPresentation(
             textSize = 16f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundResource(R.drawable.bg_button)
+            isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(54, LinearLayout.LayoutParams.MATCH_PARENT)
                 .apply { setMargins(2, 2, 2, 2) }
             setOnClickListener {
@@ -556,7 +571,14 @@ class VrControlPresentation(
                         }
                     )
                     isAllCaps = false
-                    setPadding(2, 0, 2, 0)
+                    isSingleLine = true
+                    includeFontPadding = false
+                    gravity = Gravity.CENTER
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = 0
+                    setPadding(4, 0, 4, 0)
                     layoutParams = LinearLayout.LayoutParams(
                         0,
                         LinearLayout.LayoutParams.MATCH_PARENT,
