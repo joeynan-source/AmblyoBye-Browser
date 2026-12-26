@@ -47,8 +47,11 @@
 
 前往本專案的 **Releases** 頁面下載最新版 `AmblyoByeBrowser-v1.0.2.apk`。
 安裝至 Meta Quest
+
 1.接上 USB 線後，安裝Sidequest，使用 SideQuest 直接拖曳安裝編譯好的 AmblyoByeBrowser-v1.0.2.apk。
+
 2.或是接上 USB 線後，安裝Windows 版 SDK Platform-Tools，將AmblyoByeBrowser-v1.0.2.apk檔案放進platform-tools-latest-windows\platform-tools資料夾，在終端機執行：adb install -r AmblyoByeBrowser-v1.0.2.apk
+
 3. 安裝後，在 Quest 頭顯內的 **應用程式庫 → 未知來源 (Unknown Sources)** 找到 **AmblyoBye Browser** 啟動即可。
 
 ---
