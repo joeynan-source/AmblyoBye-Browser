@@ -30,6 +30,7 @@ uniform float uBlobGray;        // 0.0 .. 1.0 grayscale color (AmblyoBye _BlobCo
 uniform vec2 uBlobOffset;       // Random offset shifted every BlobTimer seconds
 uniform float uBlobSoftness;    // Edge feathering (0.0 .. 0.15)
 uniform vec2 uCursorUv;         // (-1, -1) if no cursor; (0..1, 0..1) Android top-left UV
+uniform vec2 uBrowserTexSize;   // Source browser VirtualDisplay resolution (e.g. 3840x2160)
 
 // Unity ShaderGraph-equivalent 2D Gradient Noise
 vec2 gradDir(vec2 p) {
@@ -51,10 +52,31 @@ float gradientNoise(vec2 p) {
     return mix(mix(d00, d01, fp.y), mix(d10, d11, fp.y), fp.x) + 0.5;
 }
 
+// Adaptive 4-tap Rotated Grid Supersampling (RGSS) to keep 2K/4K text sharp without shimmering
+vec3 sampleBrowserFiltered(vec2 uv) {
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
+    vec2 footprint = (abs(dx) + abs(dy)) * uBrowserTexSize;
+    float maxScale = max(footprint.x, footprint.y);
+    if (maxScale <= 1.25) {
+        return texture(uTex, uv).rgb;
+    }
+    vec2 uv1 = clamp(uv + dx *  0.125 + dy *  0.375, vec2(0.0), vec2(1.0));
+    vec2 uv2 = clamp(uv + dx * -0.375 + dy *  0.125, vec2(0.0), vec2(1.0));
+    vec2 uv3 = clamp(uv + dx * -0.125 + dy * -0.375, vec2(0.0), vec2(1.0));
+    vec2 uv4 = clamp(uv + dx *  0.375 + dy * -0.125, vec2(0.0), vec2(1.0));
+    return 0.25 * (
+        texture(uTex, uv1).rgb +
+        texture(uTex, uv2).rgb +
+        texture(uTex, uv3).rgb +
+        texture(uTex, uv4).rgb
+    );
+}
+
 void main() {
     // Android SurfaceTexture origin is top-left; quad vUv.y=1 is top
     vec2 sampleUv = vec2(vUv.x, 1.0 - vUv.y);
-    vec3 videoColor = texture(uTex, sampleUv).rgb;
+    vec3 videoColor = sampleBrowserFiltered(sampleUv);
 
     if (uTherapyEnabled > 0.5) {
         // Aspect-corrected UVs (16:9) so blobs are circular rather than stretched

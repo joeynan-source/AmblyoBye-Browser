@@ -30,6 +30,7 @@ class VrControlPresentation(
         fun onForward()
         fun onReload()
         fun onToggleDesktopMode(desktop: Boolean)
+        fun onResolutionChanged(resolution: VideoResolution)
         fun onHidePanel()
         fun onRecenterScreen()
         fun onSettingsChanged(settings: TherapySettings)
@@ -51,6 +52,7 @@ class VrControlPresentation(
     private lateinit var tvUrlInput: TextView
     private lateinit var tvSessionTime: TextView
     private lateinit var btnDesktopMode: Button
+    private lateinit var btnResolution: Button
     private lateinit var btnToggleTherapy: Button
     private lateinit var layoutTherapy: LinearLayout
     private lateinit var layoutKeyboard: LinearLayout
@@ -108,6 +110,7 @@ class VrControlPresentation(
         tvUrlInput = findViewById(R.id.tvUrlInput)
         tvSessionTime = findViewById(R.id.tvSessionTime)
         btnDesktopMode = findViewById(R.id.btnDesktopMode)
+        btnResolution = findViewById(R.id.btnResolution)
         btnToggleTherapy = findViewById(R.id.btnToggleTherapy)
         layoutTherapy = findViewById(R.id.layoutTherapy)
         layoutKeyboard = findViewById(R.id.layoutKeyboard)
@@ -171,6 +174,13 @@ class VrControlPresentation(
             btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
             listener.onToggleDesktopMode(settings.desktopMode)
             listener.onSettingsChanged(settings)
+        }
+
+        btnResolution.setOnClickListener {
+            val nextRes = settings.videoResolution.next()
+            settings.videoResolution = nextRes
+            updateResolutionButtonUi()
+            listener.onResolutionChanged(nextRes)
         }
 
         findViewById<Button>(R.id.btnBookmarkYT).setOnClickListener {
@@ -274,8 +284,24 @@ class VrControlPresentation(
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         }
 
+    private fun updateResolutionButtonUi() {
+        val res = settings.videoResolution
+        btnResolution.text = "畫質：${res.label}"
+        btnResolution.setTextColor(
+            when (res) {
+                VideoResolution.FHD_1080P -> 0xFFE2E8F0.toInt()
+                VideoResolution.QHD_2K -> 0xFF7DD3FC.toInt()
+                VideoResolution.UHD_4K -> 0xFFFCD34D.toInt()
+            }
+        )
+        btnResolution.setBackgroundResource(
+            if (res == VideoResolution.UHD_4K) R.drawable.bg_button_accent else R.drawable.bg_button
+        )
+    }
+
     private fun syncUiFromSettings() {
         btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
+        updateResolutionButtonUi()
         btnToggleTherapy.text = if (settings.therapyEnabled) "弱視訓練：開啟中" else "弱視訓練：已暫停"
         btnToggleTherapy.setBackgroundResource(
             if (settings.therapyEnabled) R.drawable.bg_button_accent else R.drawable.bg_button

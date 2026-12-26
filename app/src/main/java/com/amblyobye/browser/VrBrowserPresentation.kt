@@ -25,6 +25,8 @@ class VrBrowserPresentation(
     display: Display,
     private val initialUrl: String,
     private var desktopMode: Boolean,
+    private var renderWidth: Int = DEFAULT_WIDTH,
+    private var renderHeight: Int = DEFAULT_HEIGHT,
     private val onUrlChanged: (String) -> Unit,
     private val onEditableFieldFocused: (String) -> Unit
 ) : Presentation(context, display) {
@@ -39,8 +41,8 @@ class VrBrowserPresentation(
     private var pointerDownTime: Long = 0L
 
     companion object {
-        const val WIDTH = 1920
-        const val HEIGHT = 1080
+        const val DEFAULT_WIDTH = 1920
+        const val DEFAULT_HEIGHT = 1080
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         private const val MOBILE_UA =
@@ -171,9 +173,17 @@ class VrBrowserPresentation(
         webView.reload()
     }
 
+    fun getCurrentUrl(): String {
+        return if (::webView.isInitialized) {
+            webView.url?.takeIf { it.isNotBlank() } ?: initialUrl
+        } else {
+            initialUrl
+        }
+    }
+
     fun injectPointer(action: Int, normX: Float, normY: Float) {
-        val x = (normX.coerceIn(0f, 1f)) * WIDTH
-        val y = (normY.coerceIn(0f, 1f)) * HEIGHT
+        val x = (normX.coerceIn(0f, 1f)) * renderWidth
+        val y = (normY.coerceIn(0f, 1f)) * renderHeight
         val now = SystemClock.uptimeMillis()
 
         val androidAction = when (action) {
@@ -364,8 +374,9 @@ class VrBrowserPresentation(
 
     fun injectScroll(deltaX: Float, deltaY: Float) {
         if (customView != null) return
-        val scrollStepX = (-deltaX * 45f).toInt()
-        val scrollStepY = (-deltaY * 65f).toInt()
+        val scale = renderWidth / DEFAULT_WIDTH.toFloat()
+        val scrollStepX = (-deltaX * 45f * scale).toInt()
+        val scrollStepY = (-deltaY * 65f * scale).toInt()
         if (scrollStepX != 0 || scrollStepY != 0) {
             webView.scrollBy(scrollStepX, scrollStepY)
         }

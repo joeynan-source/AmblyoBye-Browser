@@ -156,6 +156,16 @@
             android:textColor="#FFE2E8F0"
             android:textSize="14sp" />
 
+        <Button
+            android:id="@+id/btnResolution"
+            android:layout_width="136dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_button"
+            android:text="畫質：1080p"
+            android:textColor="#FFE2E8F0"
+            android:textSize="14sp" />
+
         <View
             android:layout_width="0dp"
             android:layout_height="1dp"

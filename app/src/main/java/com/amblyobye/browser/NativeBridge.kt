@@ -19,6 +19,11 @@ object NativeBridge {
         blobSoftness: Float,
         screenWidthMeters: Float
     )
+    external fun nativeUpdateResolutionConfig(
+        browserTexWidth: Int,
+        browserTexHeight: Int,
+        xrRenderScale: Float
+    )
     external fun nativeSetControlPanelVisible(visible: Boolean)
     external fun nativeRecenterScreen()
 }
