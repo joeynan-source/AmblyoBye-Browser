@@ -261,7 +261,11 @@ class VrBrowserPresentation(
                     var nextVal = cur.slice(0, start) + ch + cur.slice(end);
                     if (setter) setter.call(el, nextVal); else el.value = nextVal;
                     try { el.setSelectionRange(start + ch.length, start + ch.length); } catch(e) {}
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    try {
+                        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+                    } catch(e) {
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
                     el.dispatchEvent(new Event('change', { bubbles: true }));
                 } else if (el.isContentEditable) {
                     document.execCommand('insertText', false, ch);
