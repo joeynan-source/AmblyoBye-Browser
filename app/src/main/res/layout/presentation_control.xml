@@ -161,8 +161,8 @@
             android:layout_width="116dp"
             android:layout_height="38dp"
             android:layout_marginStart="8dp"
-            android:background="@drawable/bg_button_accent"
-            android:text="畫質：4K"
+            android:background="@drawable/bg_button"
+            android:text="畫質：2K"
             android:textColor="#FFFFFFFF"
             android:textSize="14sp" />
 

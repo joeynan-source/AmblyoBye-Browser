@@ -45,29 +45,26 @@ vec3 srgbToLinear(vec3 c) {
 }
 
 // 4-tap Rotated Grid Super-Sampling (RGSS) + bounded CAS sharpening for 4K external textures
-vec3 sampleEnhanced(samplerExternalOES tex, vec2 uv, float sharpen) {
+// NOTE: samples uTex directly (external samplers as function params break some Adreno drivers)
+vec3 sampleEnhanced(vec2 uv, float sharpen) {
     vec2 dx = clamp(dFdx(uv), vec2(-0.004), vec2(0.004));
     vec2 dy = clamp(dFdy(uv), vec2(-0.004), vec2(0.004));
 
     vec2 o1 =  0.375 * dx + 0.125 * dy;
     vec2 o2 = -0.125 * dx + 0.375 * dy;
 
-    vec3 c0 = texture(tex, uv).rgb;
-    vec3 c1 = texture(tex, uv + o1).rgb;
-    vec3 c2 = texture(tex, uv - o1).rgb;
-    vec3 c3 = texture(tex, uv + o2).rgb;
-    vec3 c4 = texture(tex, uv - o2).rgb;
+    vec3 c0 = texture(uTex, uv).rgb;
+    vec3 c1 = texture(uTex, uv + o1).rgb;
+    vec3 c2 = texture(uTex, uv - o1).rgb;
+    vec3 c3 = texture(uTex, uv + o2).rgb;
+    vec3 c4 = texture(uTex, uv - o2).rgb;
 
     vec3 aa = 0.25 * (c1 + c2 + c3 + c4);
-    if (sharpen <= 0.001) {
-        return aa;
-    }
-
     vec3 mn = min(c0, min(min(c1, c2), min(c3, c4)));
     vec3 mx = max(c0, max(max(c1, c2), max(c3, c4)));
     vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
     vec3 sharp = aa + (c0 - aa) * (sharpen * 0.55 * amp);
-    return clamp(sharp, mn, mx);
+    return mix(aa, clamp(sharp, mn, mx), step(0.001, sharpen));
 }
 
 // Unity ShaderGraph-equivalent 2D Gradient Noise
@@ -93,7 +90,7 @@ float gradientNoise(vec2 p) {
 void main() {
     // Android top-left logical UV for cursor & dichoptic noise mask
     vec2 uiUv = vec2(vUv.x, 1.0 - vUv.y);
-    vec3 videoColor = sampleEnhanced(uTex, vTexUv, uSharpenStrength);
+    vec3 videoColor = sampleEnhanced(vTexUv, uSharpenStrength);
 
     if (uTherapyEnabled > 0.5) {
         // Aspect-corrected UVs (16:9) so blobs are circular rather than stretched

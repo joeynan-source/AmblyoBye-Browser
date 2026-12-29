@@ -423,28 +423,15 @@ private:
             }
         }
 
-        // Check optional Meta Quest hardware super-sampling & sharpening extension
+        // NOTE: XR_FB_composition_layer_settings is intentionally NOT enabled.
+        // Chaining XrCompositionLayerSettingsFB onto the projection layer caused
+        // xrEndFrame validation failures on some Quest runtimes (app stuck on loading).
         hasFbLayerSettingsExt = false;
-        uint32_t extCount = 0;
-        if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties(nullptr, 0, &extCount, nullptr)) && extCount > 0) {
-            std::vector<XrExtensionProperties> availExts(extCount, {XR_TYPE_EXTENSION_PROPERTIES});
-            if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties(nullptr, extCount, &extCount, availExts.data()))) {
-                for (const auto& ext : availExts) {
-                    if (std::strcmp(ext.extensionName, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME) == 0) {
-                        hasFbLayerSettingsExt = true;
-                        break;
-                    }
-                }
-            }
-        }
 
         std::vector<const char*> extensions = {
             XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
             XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME
         };
-        if (hasFbLayerSettingsExt) {
-            extensions.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
-        }
 
         XrInstanceCreateInfoAndroidKHR androidCreateInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
         androidCreateInfo.applicationVM = vm;
@@ -531,9 +518,9 @@ private:
         if (!foundSrgb && !formats.empty()) chosenFormat = formats[0];
         isSrgbSwapchain = (chosenFormat == GL_SRGB8_ALPHA8);
 
-        // Supersample eye buffer by 1.4x (clamped to maxImageRect & 2560px) for crisp 4K video playback
-        constexpr float kSupersampleScale = 1.4f;
-        constexpr uint32_t kMaxEyeDim = 2560u;
+        // Supersample eye buffer by 1.2x (clamped to maxImageRect & 2048px) for crisper 4K video playback
+        constexpr float kSupersampleScale = 1.2f;
+        constexpr uint32_t kMaxEyeDim = 2048u;
 
         swapchains.resize(viewCount);
         for (uint32_t i = 0; i < viewCount; ++i) {
@@ -920,7 +907,6 @@ private:
 
         std::vector<XrCompositionLayerBaseHeader*> layers;
         XrCompositionLayerProjection projLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-        XrCompositionLayerSettingsFB layerSettings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
         std::vector<XrCompositionLayerProjectionView> projViews(swapchains.size(), {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
 
         if (frameState.shouldRender && !swapchains.empty()) {
@@ -941,10 +927,11 @@ private:
             std::vector<XrView> views(viewCount, {XR_TYPE_VIEW});
             XrResult locRes = xrLocateViews(xrSession, &locateInfo, &viewState, viewCount, &viewCount, views.data());
 
+            // Only require orientation: position may be invalid at startup / tracking loss,
+            // and submitting zero layers then leaves the app stuck on a black/loading screen.
             bool viewsValid = XR_SUCCEEDED(locRes) &&
                               viewCount == swapchains.size() &&
-                              (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) &&
-                              (viewState.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT);
+                              (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
 
             if (viewsValid) {
                 float bTexMat[16], cTexMat[16];
@@ -1082,12 +1069,7 @@ private:
                 }
 
                 if (allEyesRendered) {
-                    if (hasFbLayerSettingsExt) {
-                        layerSettings.layerFlags =
-                            XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
-                            XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
-                        projLayer.next = &layerSettings;
-                    }
+                    projLayer.next = nullptr;
                     projLayer.space = appSpace;
                     projLayer.viewCount = viewCount;
                     projLayer.views = projViews.data();

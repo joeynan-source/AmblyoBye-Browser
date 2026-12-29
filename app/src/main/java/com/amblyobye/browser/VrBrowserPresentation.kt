@@ -63,7 +63,6 @@ class VrBrowserPresentation(
         progressBar = findViewById(R.id.pageProgressBar)
 
         webView.setBackgroundColor(0xFF0A0D14.toInt())
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)

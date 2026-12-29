@@ -11,7 +11,7 @@ data class TherapySettings(
     var blobSoftness: Float = 0.03f,    // Smooth edge width (0.00 .. 0.15)
     var screenWidthMeters: Float = 2.6f,// VR Cinema screen width (1.5 .. 4.0 m)
     var desktopMode: Boolean = true,
-    var resolutionPreset: Int = RES_4K, // 0 = 1080p, 1 = 2K QHD, 2 = 4K UHD (default)
+    var resolutionPreset: Int = RES_2K, // 0 = 1080p, 1 = 2K QHD (safe default), 2 = 4K UHD
     var lastUrl: String = "https://www.youtube.com"
 ) {
     fun browserWidth(): Int = when (resolutionPreset) {
@@ -41,6 +41,7 @@ data class TherapySettings(
     fun save(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
+            .putInt("prefsVersion", CURRENT_PREFS_VERSION)
             .putBoolean("therapyEnabled", therapyEnabled)
             .putFloat("eyeBias", eyeBias)
             .putFloat("blobScale", blobScale)
@@ -56,12 +57,19 @@ data class TherapySettings(
 
     companion object {
         private const val PREFS_NAME = "amblyobye_browser_prefs"
+        private const val CURRENT_PREFS_VERSION = 2
         const val RES_1080P = 0
         const val RES_2K = 1
         const val RES_4K = 2
 
         fun load(context: Context): TherapySettings {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedVersion = prefs.getInt("prefsVersion", 1)
+            val rawPreset = if (savedVersion < CURRENT_PREFS_VERSION) {
+                RES_2K
+            } else {
+                prefs.getInt("resolutionPreset", RES_2K)
+            }
             return TherapySettings(
                 therapyEnabled = prefs.getBoolean("therapyEnabled", true),
                 eyeBias = prefs.getFloat("eyeBias", 0.50f).coerceIn(0f, 1f),
@@ -71,7 +79,7 @@ data class TherapySettings(
                 blobSoftness = prefs.getFloat("blobSoftness", 0.03f).coerceIn(0f, 0.15f),
                 screenWidthMeters = prefs.getFloat("screenWidthMeters", 2.6f).coerceIn(1.5f, 4.0f),
                 desktopMode = prefs.getBoolean("desktopMode", true),
-                resolutionPreset = prefs.getInt("resolutionPreset", RES_4K).coerceIn(RES_1080P, RES_4K),
+                resolutionPreset = rawPreset.coerceIn(RES_1080P, RES_4K),
                 lastUrl = prefs.getString("lastUrl", "https://www.youtube.com")
                     ?: "https://www.youtube.com"
             )

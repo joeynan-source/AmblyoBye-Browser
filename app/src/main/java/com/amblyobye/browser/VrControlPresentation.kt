@@ -468,10 +468,13 @@ class VrControlPresentation(
         if (!force && keyboardVisible && keyboardTarget == KeyboardTarget.URL_BAR) return
         urlBuffer.clear()
         urlBuffer.append(url)
-        tvUrlInput.text = url
+        if (::tvUrlInput.isInitialized) {
+            tvUrlInput.text = url
+        }
     }
 
     fun updateSessionSeconds(totalSeconds: Int) {
+        if (!::tvSessionTime.isInitialized) return
         val h = totalSeconds / 3600
         val m = (totalSeconds % 3600) / 60
         val s = totalSeconds % 60
