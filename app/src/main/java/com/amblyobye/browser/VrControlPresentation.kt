@@ -74,7 +74,6 @@ class VrControlPresentation(
     private var keyboardVisible = false
     private var pointerDownTime = 0L
     private var tvKeyboardModeBanner: TextView? = null
-    private var btnSwitchKbTarget: Button? = null
     private var letterButtons: MutableList<Button> = mutableListOf()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -293,37 +292,17 @@ class VrControlPresentation(
         layoutKeyboard.removeAllViews()
         letterButtons.clear()
 
-        // Top mode banner so user clearly sees whether typing goes to Web Page Input or URL Bar
-        val bannerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                44
-            ).apply { setMargins(4, 0, 4, 6) }
-        }
+        // Read-only status banner showing whether typing goes to Web Page Input or URL Bar
         tvKeyboardModeBanner = TextView(context).apply {
             textSize = 15f
             setTextColor(0xFF38BDF8.toInt())
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                38
+            ).apply { setMargins(4, 0, 4, 6) }
         }
-        btnSwitchKbTarget = Button(context).apply {
-            textSize = 14f
-            setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundResource(R.drawable.bg_button)
-            layoutParams = LinearLayout.LayoutParams(220, 38)
-            setOnClickListener {
-                keyboardTarget = if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
-                    KeyboardTarget.URL_BAR
-                } else {
-                    KeyboardTarget.WEB_INPUT
-                }
-                updateKeyboardModeUi()
-            }
-        }
-        bannerRow.addView(tvKeyboardModeBanner)
-        bannerRow.addView(btnSwitchKbTarget)
-        layoutKeyboard.addView(bannerRow)
+        layoutKeyboard.addView(tvKeyboardModeBanner)
 
         for (row in rows) {
             val rowLayout = LinearLayout(context).apply {
@@ -372,10 +351,8 @@ class VrControlPresentation(
         if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
             val preview = if (webInputPreview.isEmpty()) "（請直接點按下方鍵盤輸入）" else webInputPreview.toString()
             tvKeyboardModeBanner?.text = "⌨ 正在輸入【網頁搜尋欄】：$preview"
-            btnSwitchKbTarget?.text = "切換為：輸入網址列"
         } else {
             tvKeyboardModeBanner?.text = "🌐 正在輸入【上方網址列】（也可直接輸入關鍵字搜尋）"
-            btnSwitchKbTarget?.text = "切換為：輸入網頁欄位"
         }
     }
 
@@ -459,6 +436,7 @@ class VrControlPresentation(
     }
 
     private fun toggleKeyboard(show: Boolean) {
+        if (!::layoutKeyboard.isInitialized || !::layoutTherapy.isInitialized) return
         keyboardVisible = show
         layoutKeyboard.visibility = if (show) View.VISIBLE else View.GONE
         layoutTherapy.visibility = if (show) View.GONE else View.VISIBLE

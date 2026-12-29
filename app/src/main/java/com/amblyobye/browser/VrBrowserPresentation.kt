@@ -265,23 +265,47 @@ class VrBrowserPresentation(
                 while (el && el.shadowRoot && el.shadowRoot.activeElement) {
                     el = el.shadowRoot.activeElement;
                 }
-                if (!el) return "__NONE__";
+                if (!el) {
+                    window.__abLastFocusedEl = null;
+                    return "__NONE__";
+                }
                 var tag = (el.tagName || '').toUpperCase();
                 var type = (el.type || '').toLowerCase();
                 var isInput = (tag === 'INPUT' && ['button','submit','checkbox','radio','file','range','hidden'].indexOf(type) === -1);
                 var isEditable = isInput || tag === 'TEXTAREA' || el.isContentEditable;
-                if (!isEditable) return "__NONE__";
+                if (!isEditable) {
+                    window.__abLastFocusedEl = null;
+                    return "__NONE__";
+                }
 
-                // Verify the tap actually hit near the focused editable element so clicking elsewhere doesn't reopen keyboard
-                var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-                if (rect && rect.width > 0 && rect.height > 0 && window.innerWidth > 0 && window.innerHeight > 0) {
+                // Accept if focus just moved to this editable element, or if the tap landed on/near it or its form
+                var newlyFocused = (el !== window.__abLastFocusedEl);
+                var hitTarget = newlyFocused;
+                if (!hitTarget && window.innerWidth > 0 && window.innerHeight > 0) {
                     var cx = nx * window.innerWidth;
                     var cy = ny * window.innerHeight;
-                    var pad = 28;
-                    if (cx < rect.left - pad || cx > rect.right + pad || cy < rect.top - pad || cy > rect.bottom + pad) {
-                        return "__NONE__";
+                    var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                    if (rect && rect.width > 0 && rect.height > 0) {
+                        var pad = 80;
+                        if (cx >= rect.left - pad && cx <= rect.right + pad && cy >= rect.top - pad && cy <= rect.bottom + pad) {
+                            hitTarget = true;
+                        }
+                    }
+                    if (!hitTarget && document.elementFromPoint) {
+                        var hit = document.elementFromPoint(cx, cy);
+                        if (hit) {
+                            var elForm = el.closest ? el.closest('form') : el.form;
+                            var hitForm = hit.closest ? hit.closest('form') : hit.form;
+                            if (hit === el || (el.contains && el.contains(hit)) || (hit.contains && hit.contains(el)) || (elForm && hitForm && elForm === hitForm)) {
+                                hitTarget = true;
+                            }
+                        }
                     }
                 }
+                if (!hitTarget) {
+                    return "__NONE__";
+                }
+                window.__abLastFocusedEl = el;
                 if (isInput || tag === 'TEXTAREA') {
                     return el.value || "";
                 }
@@ -302,6 +326,7 @@ class VrBrowserPresentation(
     }
 
     fun typeTextIntoWeb(text: String) {
+        if (isDestroyed || !::webView.isInitialized) return
         val escaped = org.json.JSONObject.quote(text)
         val js = """
             (function(ch) {
