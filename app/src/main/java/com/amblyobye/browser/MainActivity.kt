@@ -21,6 +21,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val surfaceLock = Any()
     private lateinit var settings: TherapySettings
 
     private var browserSurfaceTexture: SurfaceTexture? = null
@@ -28,17 +29,22 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     private var browserVirtualDisplay: VirtualDisplay? = null
     private var browserPresentation: VrBrowserPresentation? = null
     private val browserFrameAvailable = AtomicBoolean(false)
+    private val browserTexMatrix = FloatArray(16)
 
     private var controlSurfaceTexture: SurfaceTexture? = null
     private var controlSurface: Surface? = null
     private var controlVirtualDisplay: VirtualDisplay? = null
     private var controlPresentation: VrControlPresentation? = null
     private val controlFrameAvailable = AtomicBoolean(false)
+    private val controlTexMatrix = FloatArray(16)
+
+    @Volatile
+    private var isActivityPaused = false
 
     private var sessionSeconds = 0
     private val timerRunnable = object : Runnable {
         override fun run() {
-            if (settings.therapyEnabled) {
+            if (!isActivityPaused && settings.therapyEnabled) {
                 sessionSeconds++
                 controlPresentation?.updateSessionSeconds(sessionSeconds)
             }
@@ -53,19 +59,23 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         setContentView(SurfaceView(this))
 
         settings = TherapySettings.load(this)
-        NativeBridge.nativeStart(this)
         pushSettingsToNative()
+        NativeBridge.nativeStart(this)
         mainHandler.postDelayed(timerRunnable, 1000L)
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityPaused = false
         NativeBridge.nativeResume()
+        browserPresentation?.resumeWebView()
     }
 
     override fun onPause() {
-        super.onPause()
+        isActivityPaused = true
+        browserPresentation?.pauseWebView()
         NativeBridge.nativePause()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -80,25 +90,36 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     fun onNativeTexturesCreated(browserTexId: Int, controlTexId: Int) {
         Log.i(TAG, "Native external textures created: browser=$browserTexId control=$controlTexId")
         mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
             setupVirtualDisplays(browserTexId, controlTexId)
         }
     }
 
-    // Called from native OpenXR render thread via JNI on every frame
+    // Called from native OpenXR render thread via JNI on every rendered frame
     @Suppress("unused")
     fun updateSurfaceTextures() {
-        if (browserFrameAvailable.compareAndSet(true, false)) {
-            try {
-                browserSurfaceTexture?.updateTexImage()
-            } catch (e: Exception) {
-                Log.w(TAG, "browser updateTexImage failed: ${e.message}")
+        synchronized(surfaceLock) {
+            if (browserFrameAvailable.compareAndSet(true, false)) {
+                try {
+                    browserSurfaceTexture?.let { st ->
+                        st.updateTexImage()
+                        st.getTransformMatrix(browserTexMatrix)
+                        NativeBridge.nativeSetSurfaceTexMatrix(0, browserTexMatrix)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "browser updateTexImage failed: ${e.message}")
+                }
             }
-        }
-        if (controlFrameAvailable.compareAndSet(true, false)) {
-            try {
-                controlSurfaceTexture?.updateTexImage()
-            } catch (e: Exception) {
-                Log.w(TAG, "control updateTexImage failed: ${e.message}")
+            if (controlFrameAvailable.compareAndSet(true, false)) {
+                try {
+                    controlSurfaceTexture?.let { st ->
+                        st.updateTexImage()
+                        st.getTransformMatrix(controlTexMatrix)
+                        NativeBridge.nativeSetSurfaceTexMatrix(1, controlTexMatrix)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "control updateTexImage failed: ${e.message}")
+                }
             }
         }
     }
@@ -107,6 +128,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     @Suppress("unused")
     fun onPointerEvent(target: Int, action: Int, normX: Float, normY: Float) {
         mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
             if (target == 0) {
                 browserPresentation?.injectPointer(action, normX, normY)
             } else {
@@ -119,6 +141,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     @Suppress("unused")
     fun onScrollEvent(target: Int, deltaX: Float, deltaY: Float) {
         mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
             if (target == 0) {
                 browserPresentation?.injectScroll(deltaX, deltaY)
             }
@@ -133,32 +156,69 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
 
     private fun setupVirtualDisplays(browserTexId: Int, controlTexId: Int) {
         teardownVirtualDisplays()
+        setupBrowserVirtualDisplay(browserTexId, settings.lastUrl)
+        setupControlVirtualDisplay(controlTexId)
+    }
 
-        try {
-            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            // Use PRESENTATION | OWN_CONTENT_ONLY (never VIRTUAL_DISPLAY_FLAG_PUBLIC, which requires system permission)
-            val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+    private fun setupBrowserVirtualDisplay(browserTexId: Int, initialUrl: String) {
+        teardownBrowserVirtualDisplay()
+        if (browserTexId == 0 || isFinishing || isDestroyed) return
 
-            // 1. Main Browser VirtualDisplay (1920x1080)
-            browserSurfaceTexture = SurfaceTexture(browserTexId).apply {
-                setDefaultBufferSize(VrBrowserPresentation.WIDTH, VrBrowserPresentation.HEIGHT)
-                setOnFrameAvailableListener { browserFrameAvailable.set(true) }
-            }
-            browserSurface = Surface(browserSurfaceTexture)
-            browserVirtualDisplay = dm.createVirtualDisplay(
-                "AmblyoByeBrowserDisplay",
-                VrBrowserPresentation.WIDTH,
-                VrBrowserPresentation.HEIGHT,
-                240,
-                browserSurface,
-                flags
-            )
-            browserVirtualDisplay?.display?.let { display ->
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+
+        // Lock to 4K UHD (3840x2160 @ 320dpi), with silent hardware fallback only if rejected
+        val candidates = listOf(
+            Triple(3840, 2160, 320),
+            Triple(2560, 1440, 240),
+            Triple(1920, 1080, 200)
+        )
+
+        for ((width, height, dpi) in candidates) {
+            var localSt: SurfaceTexture? = null
+            var localSurf: Surface? = null
+            var localVd: VirtualDisplay? = null
+            var assigned = false
+            try {
+                val st = SurfaceTexture(browserTexId).apply {
+                    setDefaultBufferSize(width, height)
+                    setOnFrameAvailableListener { browserFrameAvailable.set(true) }
+                }
+                localSt = st
+                val surf = Surface(st)
+                localSurf = surf
+                val vd = dm.createVirtualDisplay(
+                    "AmblyoByeBrowserDisplay",
+                    width,
+                    height,
+                    dpi,
+                    surf,
+                    flags
+                )
+                localVd = vd
+                val display = vd?.display
+                if (display == null) {
+                    runCatching { vd?.release() }
+                    runCatching { surf.release() }
+                    runCatching { st.release() }
+                    continue
+                }
+
+                synchronized(surfaceLock) {
+                    browserSurfaceTexture = st
+                    browserSurface = surf
+                    browserVirtualDisplay = vd
+                    browserFrameAvailable.set(false)
+                }
+                assigned = true
+
                 browserPresentation = VrBrowserPresentation(
                     context = this,
                     display = display,
-                    initialUrl = settings.lastUrl,
+                    displayWidth = width,
+                    displayHeight = height,
+                    initialUrl = initialUrl,
                     desktopMode = settings.desktopMode,
                     onUrlChanged = { url ->
                         settings.lastUrl = url
@@ -170,23 +230,60 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
                         controlPresentation?.openWebKeyboard(currentText)
                     }
                 ).also { it.show() }
-            }
 
-            // 2. Control & Therapy Panel VirtualDisplay (1400x640)
-            controlSurfaceTexture = SurfaceTexture(controlTexId).apply {
+                Log.i(TAG, "Browser VirtualDisplay created: ${width}x${height} @ ${dpi}dpi")
+                return
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to create ${width}x${height} browser VirtualDisplay, trying fallback", e)
+                if (assigned) {
+                    teardownBrowserVirtualDisplay()
+                } else {
+                    runCatching { localVd?.release() }
+                    runCatching { localSurf?.release() }
+                    runCatching { localSt?.release() }
+                }
+            }
+        }
+        Log.e(TAG, "Failed to create browser VirtualDisplay at all supported resolutions")
+    }
+
+    private fun setupControlVirtualDisplay(controlTexId: Int) {
+        if (controlTexId == 0 || isFinishing || isDestroyed) return
+        var localSt: SurfaceTexture? = null
+        var localSurf: Surface? = null
+        var localVd: VirtualDisplay? = null
+        var assigned = false
+        try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+
+            val st = SurfaceTexture(controlTexId).apply {
                 setDefaultBufferSize(VrControlPresentation.WIDTH, VrControlPresentation.HEIGHT)
                 setOnFrameAvailableListener { controlFrameAvailable.set(true) }
             }
-            controlSurface = Surface(controlSurfaceTexture)
-            controlVirtualDisplay = dm.createVirtualDisplay(
+            localSt = st
+            val surf = Surface(st)
+            localSurf = surf
+            val vd = dm.createVirtualDisplay(
                 "AmblyoByeControlDisplay",
                 VrControlPresentation.WIDTH,
                 VrControlPresentation.HEIGHT,
                 220,
-                controlSurface,
+                surf,
                 flags
             )
-            controlVirtualDisplay?.display?.let { display ->
+            localVd = vd
+
+            synchronized(surfaceLock) {
+                controlSurfaceTexture = st
+                controlSurface = surf
+                controlVirtualDisplay = vd
+                controlFrameAvailable.set(false)
+            }
+            assigned = true
+
+            vd?.display?.let { display ->
                 controlPresentation = VrControlPresentation(
                     context = this,
                     display = display,
@@ -195,29 +292,44 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
                 ).also { it.show() }
             }
         } catch (e: Throwable) {
-            Log.e(TAG, "Failed to setup virtual displays", e)
+            Log.e(TAG, "Failed to setup control virtual display", e)
+            if (!assigned) {
+                runCatching { localVd?.release() }
+                runCatching { localSurf?.release() }
+                runCatching { localSt?.release() }
+            }
+        }
+    }
+
+    private fun teardownBrowserVirtualDisplay() {
+        runCatching { browserPresentation?.destroyWebView() }
+        runCatching { browserPresentation?.dismiss() }
+        browserPresentation = null
+        synchronized(surfaceLock) {
+            browserFrameAvailable.set(false)
+            runCatching { browserVirtualDisplay?.release() }
+            browserVirtualDisplay = null
+            runCatching { browserSurface?.release() }
+            browserSurface = null
+            runCatching { browserSurfaceTexture?.release() }
+            browserSurfaceTexture = null
         }
     }
 
     private fun teardownVirtualDisplays() {
-        browserPresentation?.destroyWebView()
-        browserPresentation?.dismiss()
-        browserPresentation = null
-        browserVirtualDisplay?.release()
-        browserVirtualDisplay = null
-        browserSurface?.release()
-        browserSurface = null
-        browserSurfaceTexture?.release()
-        browserSurfaceTexture = null
+        teardownBrowserVirtualDisplay()
 
-        controlPresentation?.dismiss()
+        runCatching { controlPresentation?.dismiss() }
         controlPresentation = null
-        controlVirtualDisplay?.release()
-        controlVirtualDisplay = null
-        controlSurface?.release()
-        controlSurface = null
-        controlSurfaceTexture?.release()
-        controlSurfaceTexture = null
+        synchronized(surfaceLock) {
+            controlFrameAvailable.set(false)
+            runCatching { controlVirtualDisplay?.release() }
+            controlVirtualDisplay = null
+            runCatching { controlSurface?.release() }
+            controlSurface = null
+            runCatching { controlSurfaceTexture?.release() }
+            controlSurfaceTexture = null
+        }
     }
 
     private fun pushSettingsToNative() {

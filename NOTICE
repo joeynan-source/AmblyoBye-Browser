@@ -6,3 +6,9 @@ written entirely from scratch and containing no code or assets from AmblyoBye.
 It is inspired by published dichoptic amblyopia therapy research and the open-source
 project AmblyoBye (https://github.com/alexmuraru27/AmblyoBye), and is not affiliated
 with or endorsed by its author.
+
+Third-Party Data Notice:
+- Offline Traditional Chinese Zhuyin dictionary and phrase association data
+  (app/src/main/assets/zhuyin_dict.txt and zhuyin_assoc.txt) are derived from
+  McBopomofo (https://github.com/openvanilla/McBopomofo), Copyright (c) 2011-2026
+  Mengjuei Hsieh et al., licensed under the MIT License.

@@ -10,6 +10,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -37,6 +38,7 @@ struct TherapyState {
     float blobTimerSec = 5.0f;
     float blobSoftness = 0.03f;
     float screenWidthMeters = 2.6f;
+    float sharpenStrength = 0.40f;
 };
 
 struct SwapchainInfo {
@@ -51,9 +53,56 @@ struct SwapchainInfo {
 struct HandPointerState {
     bool triggerDown = false;
     int activeTarget = -1; // 0 = browser, 1 = control
+    float lastNormX = 0.5f;
+    float lastNormY = 0.5f;
     bool prevTogglePressed = false;
     bool prevRecenterPressed = false;
 };
+
+struct DichopticUniforms {
+    GLint mvp = -1;
+    GLint texMatrix = -1;
+    GLint tex = -1;
+    GLint eyeIndex = -1;
+    GLint therapyEnabled = -1;
+    GLint eyeBias = -1;
+    GLint blobScale = -1;
+    GLint blobGray = -1;
+    GLint blobOffset = -1;
+    GLint blobSoftness = -1;
+    GLint cursorUv = -1;
+    GLint outputSrgb = -1;
+    GLint sharpenStrength = -1;
+};
+
+struct ControlUniforms {
+    GLint mvp = -1;
+    GLint texMatrix = -1;
+    GLint tex = -1;
+    GLint cursorUv = -1;
+    GLint outputSrgb = -1;
+};
+
+struct SolidUniforms {
+    GLint mvp = -1;
+    GLint color = -1;
+};
+
+inline void SetDefaultFlipMatrix(float m[16]) {
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = 1.0f;
+    m[5] = -1.0f;
+    m[10] = 1.0f;
+    m[13] = 1.0f;
+    m[15] = 1.0f;
+}
+
+inline void ClearJniException(JNIEnv* env) {
+    if (env && env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+}
 
 class AmblyoByeVrEngine {
 public:
@@ -74,6 +123,10 @@ public:
     std::mutex therapyMutex;
     TherapyState therapy;
 
+    std::mutex texMatrixMutex;
+    float browserTexMatrix[16];
+    float controlTexMatrix[16];
+
     // EGL
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
     EGLConfig eglConfig = nullptr;
@@ -88,6 +141,8 @@ public:
     XrSpace viewSpace = XR_NULL_HANDLE;
     XrSessionState sessionState = XR_SESSION_STATE_UNKNOWN;
     bool sessionRunning = false;
+    bool isSrgbSwapchain = false;
+    bool hasFbLayerSettingsExt = false;
 
     std::vector<XrViewConfigurationView> viewConfigViews;
     std::vector<SwapchainInfo> swapchains;
@@ -111,6 +166,9 @@ public:
     GLuint dichopticProg = 0;
     GLuint controlProg = 0;
     GLuint solidProg = 0;
+    DichopticUniforms uDichoptic{};
+    ControlUniforms uControl{};
+    SolidUniforms uSolid{};
     GLuint quadVao = 0, quadVbo = 0;
     GLuint lineVao = 0, lineVbo = 0;
 
@@ -135,8 +193,29 @@ public:
         xrmath::Vec3 end{0, 0, 0};
     } lasers[2];
 
+    AmblyoByeVrEngine() {
+        SetDefaultFlipMatrix(browserTexMatrix);
+        SetDefaultFlipMatrix(controlTexMatrix);
+    }
+
+    void SetSurfaceTexMatrix(int target, const float* mat16) {
+        std::lock_guard<std::mutex> lk(texMatrixMutex);
+        if (target == 0) {
+            std::memcpy(browserTexMatrix, mat16, sizeof(float) * 16);
+        } else {
+            std::memcpy(controlTexMatrix, mat16, sizeof(float) * 16);
+        }
+    }
+
     bool Start(JNIEnv* env, jobject activity) {
         if (running.load()) return true;
+        if (renderThread.joinable()) {
+            renderThread.join();
+        }
+        if (activityGlobalRef) {
+            env->DeleteGlobalRef(activityGlobalRef);
+            activityGlobalRef = nullptr;
+        }
         env->GetJavaVM(&vm);
         activityGlobalRef = env->NewGlobalRef(activity);
         jclass cls = env->GetObjectClass(activity);
@@ -146,6 +225,13 @@ public:
         midOnScrollEvent = env->GetMethodID(cls, "onScrollEvent", "(IFF)V");
         midOnControlPanelToggled = env->GetMethodID(cls, "onControlPanelToggled", "(Z)V");
         env->DeleteLocalRef(cls);
+
+        SetDefaultFlipMatrix(browserTexMatrix);
+        SetDefaultFlipMatrix(controlTexMatrix);
+        recenterRequested.store(true);
+        hasInitialPlacement = false;
+        handStates[0] = {};
+        handStates[1] = {};
 
         running.store(true);
         renderThread = std::thread(&AmblyoByeVrEngine::ThreadMain, this);
@@ -259,6 +345,30 @@ private:
         controlProg = CreateProgram(kQuadVertexShader, kControlPanelFragmentShader);
         solidProg = CreateProgram(kSolidVertexShader, kSolidFragmentShader);
 
+        // Cache uniform locations once instead of querying every frame
+        uDichoptic.mvp = glGetUniformLocation(dichopticProg, "uMvp");
+        uDichoptic.texMatrix = glGetUniformLocation(dichopticProg, "uTexMatrix");
+        uDichoptic.tex = glGetUniformLocation(dichopticProg, "uTex");
+        uDichoptic.eyeIndex = glGetUniformLocation(dichopticProg, "uEyeIndex");
+        uDichoptic.therapyEnabled = glGetUniformLocation(dichopticProg, "uTherapyEnabled");
+        uDichoptic.eyeBias = glGetUniformLocation(dichopticProg, "uEyeBias");
+        uDichoptic.blobScale = glGetUniformLocation(dichopticProg, "uBlobScale");
+        uDichoptic.blobGray = glGetUniformLocation(dichopticProg, "uBlobGray");
+        uDichoptic.blobOffset = glGetUniformLocation(dichopticProg, "uBlobOffset");
+        uDichoptic.blobSoftness = glGetUniformLocation(dichopticProg, "uBlobSoftness");
+        uDichoptic.cursorUv = glGetUniformLocation(dichopticProg, "uCursorUv");
+        uDichoptic.outputSrgb = glGetUniformLocation(dichopticProg, "uOutputSrgb");
+        uDichoptic.sharpenStrength = glGetUniformLocation(dichopticProg, "uSharpenStrength");
+
+        uControl.mvp = glGetUniformLocation(controlProg, "uMvp");
+        uControl.texMatrix = glGetUniformLocation(controlProg, "uTexMatrix");
+        uControl.tex = glGetUniformLocation(controlProg, "uTex");
+        uControl.cursorUv = glGetUniformLocation(controlProg, "uCursorUv");
+        uControl.outputSrgb = glGetUniformLocation(controlProg, "uOutputSrgb");
+
+        uSolid.mvp = glGetUniformLocation(solidProg, "uMvp");
+        uSolid.color = glGetUniformLocation(solidProg, "uColor");
+
         browserTexId = CreateExternalTexture();
         controlTexId = CreateExternalTexture();
 
@@ -295,6 +405,7 @@ private:
         env->CallVoidMethod(activityGlobalRef, midOnTexturesCreated,
                             static_cast<jint>(browserTexId),
                             static_cast<jint>(controlTexId));
+        ClearJniException(env);
     }
 
     bool InitOpenXR() {
@@ -312,7 +423,12 @@ private:
             }
         }
 
-        const char* extensions[] = {
+        // NOTE: XR_FB_composition_layer_settings is intentionally NOT enabled.
+        // Chaining XrCompositionLayerSettingsFB onto the projection layer caused
+        // xrEndFrame validation failures on some Quest runtimes (app stuck on loading).
+        hasFbLayerSettingsExt = false;
+
+        std::vector<const char*> extensions = {
             XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
             XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME
         };
@@ -328,8 +444,8 @@ private:
         std::strncpy(createInfo.applicationInfo.engineName, "AmblyoByeNativeXR", XR_MAX_ENGINE_NAME_SIZE - 1);
         createInfo.applicationInfo.engineVersion = 1;
         createInfo.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-        createInfo.enabledExtensionCount = 2;
-        createInfo.enabledExtensionNames = extensions;
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        createInfo.enabledExtensionNames = extensions.data();
 
         XrResult res = xrCreateInstance(&createInfo, &xrInstance);
         if (XR_FAILED(res)) {
@@ -380,6 +496,10 @@ private:
         uint32_t viewCount = 0;
         xrEnumerateViewConfigurationViews(xrInstance, xrSystemId,
                                           XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &viewCount, nullptr);
+        if (viewCount == 0) {
+            LOGE("No stereo views reported by OpenXR runtime");
+            return false;
+        }
         viewConfigViews.resize(viewCount, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
         xrEnumerateViewConfigurationViews(xrInstance, xrSystemId,
                                           XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, viewCount, &viewCount,
@@ -396,23 +516,47 @@ private:
             if (f == GL_SRGB8_ALPHA8) { foundSrgb = true; break; }
         }
         if (!foundSrgb && !formats.empty()) chosenFormat = formats[0];
+        isSrgbSwapchain = (chosenFormat == GL_SRGB8_ALPHA8);
+
+        // Supersample eye buffer by 1.2x (clamped to maxImageRect & 2048px) for crisper 4K video playback
+        constexpr float kSupersampleScale = 1.2f;
+        constexpr uint32_t kMaxEyeDim = 2048u;
 
         swapchains.resize(viewCount);
         for (uint32_t i = 0; i < viewCount; ++i) {
+            uint32_t recW = viewConfigViews[i].recommendedImageRectWidth;
+            uint32_t recH = viewConfigViews[i].recommendedImageRectHeight;
+            uint32_t maxW = std::min(viewConfigViews[i].maxImageRectWidth, kMaxEyeDim);
+            uint32_t maxH = std::min(viewConfigViews[i].maxImageRectHeight, kMaxEyeDim);
+            uint32_t targetW = std::max(recW, std::min(maxW, static_cast<uint32_t>(recW * kSupersampleScale)));
+            uint32_t targetH = std::max(recH, std::min(maxH, static_cast<uint32_t>(recH * kSupersampleScale)));
+            // Align to multiple of 4 for mobile GPU tile alignment
+            targetW = (targetW + 3u) & ~3u;
+            targetH = (targetH + 3u) & ~3u;
+            targetW = std::min(targetW, viewConfigViews[i].maxImageRectWidth);
+            targetH = std::min(targetH, viewConfigViews[i].maxImageRectHeight);
+
             XrSwapchainCreateInfo scInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
             scInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
             scInfo.format = chosenFormat;
             scInfo.sampleCount = 1;
-            scInfo.width = viewConfigViews[i].recommendedImageRectWidth;
-            scInfo.height = viewConfigViews[i].recommendedImageRectHeight;
+            scInfo.width = targetW;
+            scInfo.height = targetH;
             scInfo.faceCount = 1;
             scInfo.arraySize = 1;
             scInfo.mipCount = 1;
 
             res = xrCreateSwapchain(xrSession, &scInfo, &swapchains[i].handle);
             if (XR_FAILED(res)) {
-                LOGE("xrCreateSwapchain failed: %d", res);
-                return false;
+                LOGW("Supersampled swapchain (%ux%u) failed (%d), falling back to recommended (%ux%u)",
+                     targetW, targetH, res, recW, recH);
+                scInfo.width = recW;
+                scInfo.height = recH;
+                res = xrCreateSwapchain(xrSession, &scInfo, &swapchains[i].handle);
+                if (XR_FAILED(res)) {
+                    LOGE("xrCreateSwapchain failed: %d", res);
+                    return false;
+                }
             }
             swapchains[i].width = static_cast<int32_t>(scInfo.width);
             swapchains[i].height = static_cast<int32_t>(scInfo.height);
@@ -431,7 +575,9 @@ private:
         }
 
         InitActions();
-        LOGI("OpenXR initialized successfully! Views: %u (%dx%d)", viewCount, swapchains[0].width, swapchains[0].height);
+        LOGI("OpenXR initialized! Views: %u (%dx%d, sRGB=%d, FBLayerSettings=%d)",
+             viewCount, swapchains[0].width, swapchains[0].height,
+             isSrgbSwapchain ? 1 : 0, hasFbLayerSettingsExt ? 1 : 0);
         return true;
     }
 
@@ -606,6 +752,7 @@ private:
             bool newVis = !controlPanelVisible.load();
             controlPanelVisible.store(newVis);
             env->CallVoidMethod(activityGlobalRef, midOnControlPanelToggled, static_cast<jboolean>(newVis));
+            ClearJniException(env);
         }
         handStates[0].prevTogglePressed = byPressed;
 
@@ -619,9 +766,12 @@ private:
         }
         handStates[1].prevRecenterPressed = aPressed;
 
-        // Per-hand raycast & interaction (prioritize right hand second so right cursor wins if both point)
+        bool panelVis = controlPanelVisible.load();
+
+        // Per-hand raycast & interaction (prioritize right hand second so right cursor wins if both hover)
         for (int i = 0; i < 2; ++i) {
             lasers[i].valid = false;
+            int other = 1 - i;
 
             // Thumbstick click also toggles control panel (AmblyoBye convention)
             XrActionStateBoolean tsClick{XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -629,9 +779,10 @@ private:
             getInfo.subactionPath = handPaths[i];
             xrGetActionStateBoolean(xrSession, &getInfo, &tsClick);
             if (tsClick.isActive && tsClick.changedSinceLastSync && tsClick.currentState) {
-                bool newVis = !controlPanelVisible.load();
-                controlPanelVisible.store(newVis);
-                env->CallVoidMethod(activityGlobalRef, midOnControlPanelToggled, static_cast<jboolean>(newVis));
+                panelVis = !controlPanelVisible.load();
+                controlPanelVisible.store(panelVis);
+                env->CallVoidMethod(activityGlobalRef, midOnControlPanelToggled, static_cast<jboolean>(panelVis));
+                ClearJniException(env);
             }
 
             XrSpaceLocation aimLoc{XR_TYPE_SPACE_LOCATION};
@@ -644,7 +795,7 @@ private:
 
             xrmath::QuadHit hitB = xrmath::RayIntersectQuad(rayOrigin, rayDir, bCenter, bRight, bUp, bW, bH);
             xrmath::QuadHit hitC;
-            if (controlPanelVisible.load()) {
+            if (panelVis) {
                 hitC = xrmath::RayIntersectQuad(rayOrigin, rayDir, cCenter, cRight, cUp, cW, cH);
             }
 
@@ -653,11 +804,15 @@ private:
             if (hitC.hit && (!hitB.hit || hitC.t < hitB.t)) {
                 target = 1;
                 bestHit = hitC;
-                controlCursor = {bestHit.normX, bestHit.normY};
+                if (!(handStates[other].triggerDown && handStates[other].activeTarget == 1)) {
+                    controlCursor = {bestHit.normX, bestHit.normY};
+                }
             } else if (hitB.hit) {
                 target = 0;
                 bestHit = hitB;
-                browserCursor = {bestHit.normX, bestHit.normY};
+                if (!(handStates[other].triggerDown && handStates[other].activeTarget == 0)) {
+                    browserCursor = {bestHit.normX, bestHit.normY};
+                }
             }
 
             lasers[i].valid = true;
@@ -674,25 +829,39 @@ private:
                 ? (trigState.isActive && trigState.currentState > 0.40f)
                 : (trigState.isActive && trigState.currentState > 0.65f);
 
+            bool otherDraggingSameTarget =
+                (target >= 0 && handStates[other].triggerDown && handStates[other].activeTarget == target);
+
             if (nowDown && !handStates[i].triggerDown) {
-                if (target >= 0) {
+                if (target >= 0 && !otherDraggingSameTarget) {
                     handStates[i].triggerDown = true;
                     handStates[i].activeTarget = target;
+                    handStates[i].lastNormX = bestHit.normX;
+                    handStates[i].lastNormY = bestHit.normY;
                     env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, target, 0, bestHit.normX, bestHit.normY);
+                    ClearJniException(env);
                 }
             } else if (nowDown && handStates[i].triggerDown) {
-                if (bestHit.hit && target == handStates[i].activeTarget) {
-                    env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, target, 1, bestHit.normX, bestHit.normY);
+                int actTarget = handStates[i].activeTarget;
+                if (bestHit.hit && target == actTarget) {
+                    handStates[i].lastNormX = bestHit.normX;
+                    handStates[i].lastNormY = bestHit.normY;
+                    if (actTarget == 0) browserCursor = {bestHit.normX, bestHit.normY};
+                    else if (actTarget == 1) controlCursor = {bestHit.normX, bestHit.normY};
+                    env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, actTarget, 1, bestHit.normX, bestHit.normY);
+                    ClearJniException(env);
                 }
             } else if (!nowDown && handStates[i].triggerDown) {
                 int relTarget = handStates[i].activeTarget;
+                float relX = (bestHit.hit && target == relTarget) ? bestHit.normX : handStates[i].lastNormX;
+                float relY = (bestHit.hit && target == relTarget) ? bestHit.normY : handStates[i].lastNormY;
                 handStates[i].triggerDown = false;
                 handStates[i].activeTarget = -1;
-                env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, relTarget, 2,
-                                    bestHit.hit ? bestHit.normX : 0.5f,
-                                    bestHit.hit ? bestHit.normY : 0.5f);
-            } else if (bestHit.hit && target >= 0) {
+                env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, relTarget, 2, relX, relY);
+                ClearJniException(env);
+            } else if (bestHit.hit && target >= 0 && !otherDraggingSameTarget) {
                 env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, target, 3, bestHit.normX, bestHit.normY);
+                ClearJniException(env);
             }
 
             // Thumbstick scrolling when pointing at Browser screen
@@ -704,6 +873,7 @@ private:
                 if (stick.isActive && (std::fabs(stick.currentState.x) > 0.25f || std::fabs(stick.currentState.y) > 0.25f)) {
                     env->CallVoidMethod(activityGlobalRef, midOnScrollEvent, 0,
                                         stick.currentState.x, stick.currentState.y);
+                    ClearJniException(env);
                 }
             }
         }
@@ -724,23 +894,26 @@ private:
         }
 
         // Update blob offset on timer (AmblyoBye RunBlobChangeTimer)
-        auto now = std::chrono::steady_clock::now();
-        float elapsedSec = std::chrono::duration<float>(now - lastBlobShift).count();
-        if (elapsedSec >= curTherapy.blobTimerSec) {
-            lastBlobShift = now;
-            std::uniform_real_distribution<float> dist(-200.0f, 200.0f);
-            blobOffsetX = dist(rng);
-            blobOffsetY = dist(rng);
+        if (!paused.load()) {
+            auto now = std::chrono::steady_clock::now();
+            float elapsedSec = std::chrono::duration<float>(now - lastBlobShift).count();
+            if (elapsedSec >= curTherapy.blobTimerSec) {
+                lastBlobShift = now;
+                std::uniform_real_distribution<float> dist(-200.0f, 200.0f);
+                blobOffsetX = dist(rng);
+                blobOffsetY = dist(rng);
+            }
         }
-
-        // Pull latest WebView / Control Panel frames into GL external textures
-        env->CallVoidMethod(activityGlobalRef, midUpdateSurfaceTextures);
 
         std::vector<XrCompositionLayerBaseHeader*> layers;
         XrCompositionLayerProjection projLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         std::vector<XrCompositionLayerProjectionView> projViews(swapchains.size(), {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
 
-        if (frameState.shouldRender) {
+        if (frameState.shouldRender && !swapchains.empty()) {
+            // Pull latest WebView / Control Panel frames & transform matrices into GL external textures
+            env->CallVoidMethod(activityGlobalRef, midUpdateSurfaceTextures);
+            ClearJniException(env);
+
             UpdateScreenPlacement(frameState.predictedDisplayTime);
             ProcessInput(env, frameState.predictedDisplayTime, curTherapy.screenWidthMeters);
 
@@ -752,115 +925,157 @@ private:
             XrViewState viewState{XR_TYPE_VIEW_STATE};
             uint32_t viewCount = static_cast<uint32_t>(swapchains.size());
             std::vector<XrView> views(viewCount, {XR_TYPE_VIEW});
-            xrLocateViews(xrSession, &locateInfo, &viewState, viewCount, &viewCount, views.data());
+            XrResult locRes = xrLocateViews(xrSession, &locateInfo, &viewState, viewCount, &viewCount, views.data());
 
-            xrmath::Vec3 bCenter, bRight, bUp, cCenter, cRight, cUp;
-            float bW, bH, cW, cH;
-            ComputeQuadGeometries(curTherapy.screenWidthMeters, bCenter, bRight, bUp, bW, bH, cCenter, cRight, cUp, cW, cH);
+            // Only require orientation: position may be invalid at startup / tracking loss,
+            // and submitting zero layers then leaves the app stuck on a black/loading screen.
+            bool viewsValid = XR_SUCCEEDED(locRes) &&
+                              viewCount == swapchains.size() &&
+                              (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
 
-            xrmath::Mat4 browserModel = xrmath::CreateQuadModel(bCenter, bRight, bUp, bW, bH);
-            xrmath::Mat4 controlModel = xrmath::CreateQuadModel(cCenter, cRight, cUp, cW, cH);
-
-            for (uint32_t eye = 0; eye < viewCount; ++eye) {
-                uint32_t imgIdx = 0;
-                XrSwapchainImageAcquireInfo acqInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-                xrAcquireSwapchainImage(swapchains[eye].handle, &acqInfo, &imgIdx);
-
-                XrSwapchainImageWaitInfo waitImg{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-                waitImg.timeout = XR_INFINITE_DURATION;
-                xrWaitSwapchainImage(swapchains[eye].handle, &waitImg);
-
-                glBindFramebuffer(GL_FRAMEBUFFER, swapchains[eye].fbo);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                                       swapchains[eye].images[imgIdx].image, 0);
-                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
-                                          swapchains[eye].depthRbo);
-
-                glViewport(0, 0, swapchains[eye].width, swapchains[eye].height);
-                glEnable(GL_DEPTH_TEST);
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-                // Relaxing dark cinema background
-                glClearColor(0.03f, 0.04f, 0.06f, 1.0f);
-                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-                xrmath::Mat4 proj = xrmath::CreateProjectionFov(views[eye].fov, 0.05f, 100.0f);
-                xrmath::Mat4 view = xrmath::InvertRigid(xrmath::FromPose(views[eye].pose));
-                xrmath::Mat4 vp = xrmath::Multiply(proj, view);
-
-                // 1. Draw Browser Cinema Screen with AmblyoBye Dichoptic Shader
+            if (viewsValid) {
+                float bTexMat[16], cTexMat[16];
                 {
-                    xrmath::Mat4 mvp = xrmath::Multiply(vp, browserModel);
-                    glUseProgram(dichopticProg);
-                    glUniformMatrix4fv(glGetUniformLocation(dichopticProg, "uMvp"), 1, GL_FALSE, mvp.m);
-                    glUniform1i(glGetUniformLocation(dichopticProg, "uEyeIndex"), static_cast<GLint>(eye));
-                    glUniform1f(glGetUniformLocation(dichopticProg, "uTherapyEnabled"), curTherapy.enabled ? 1.0f : 0.0f);
-                    glUniform1f(glGetUniformLocation(dichopticProg, "uEyeBias"), curTherapy.eyeBias);
-                    glUniform1f(glGetUniformLocation(dichopticProg, "uBlobScale"), curTherapy.blobScale);
-                    glUniform1f(glGetUniformLocation(dichopticProg, "uBlobGray"), curTherapy.blobGray);
-                    glUniform2f(glGetUniformLocation(dichopticProg, "uBlobOffset"), blobOffsetX, blobOffsetY);
-                    glUniform1f(glGetUniformLocation(dichopticProg, "uBlobSoftness"), curTherapy.blobSoftness);
-                    glUniform2f(glGetUniformLocation(dichopticProg, "uCursorUv"), browserCursor.x, browserCursor.y);
-
-                    glActiveTexture(GL_TEXTURE0);
-                    glBindTexture(GL_TEXTURE_EXTERNAL_OES, browserTexId);
-                    glUniform1i(glGetUniformLocation(dichopticProg, "uTex"), 0);
-
-                    glBindVertexArray(quadVao);
-                    glDrawArrays(GL_TRIANGLES, 0, 6);
+                    std::lock_guard<std::mutex> lk(texMatrixMutex);
+                    std::memcpy(bTexMat, browserTexMatrix, sizeof(bTexMat));
+                    std::memcpy(cTexMat, controlTexMatrix, sizeof(cTexMat));
                 }
 
-                // 2. Draw Control Panel (clean non-dichoptic shader)
-                if (controlPanelVisible.load()) {
-                    xrmath::Mat4 mvp = xrmath::Multiply(vp, controlModel);
-                    glUseProgram(controlProg);
-                    glUniformMatrix4fv(glGetUniformLocation(controlProg, "uMvp"), 1, GL_FALSE, mvp.m);
-                    glUniform2f(glGetUniformLocation(controlProg, "uCursorUv"), controlCursor.x, controlCursor.y);
+                xrmath::Vec3 bCenter, bRight, bUp, cCenter, cRight, cUp;
+                float bW, bH, cW, cH;
+                ComputeQuadGeometries(curTherapy.screenWidthMeters, bCenter, bRight, bUp, bW, bH, cCenter, cRight, cUp, cW, cH);
 
-                    glActiveTexture(GL_TEXTURE0);
-                    glBindTexture(GL_TEXTURE_EXTERNAL_OES, controlTexId);
-                    glUniform1i(glGetUniformLocation(controlProg, "uTex"), 0);
+                xrmath::Mat4 browserModel = xrmath::CreateQuadModel(bCenter, bRight, bUp, bW, bH);
+                xrmath::Mat4 controlModel = xrmath::CreateQuadModel(cCenter, cRight, cUp, cW, cH);
 
-                    glBindVertexArray(quadVao);
-                    glDrawArrays(GL_TRIANGLES, 0, 6);
+                const float outputSrgb = isSrgbSwapchain ? 1.0f : 0.0f;
+                bool allEyesRendered = true;
+
+                for (uint32_t eye = 0; eye < viewCount; ++eye) {
+                    uint32_t imgIdx = 0;
+                    XrSwapchainImageAcquireInfo acqInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                    if (XR_FAILED(xrAcquireSwapchainImage(swapchains[eye].handle, &acqInfo, &imgIdx))) {
+                        allEyesRendered = false;
+                        break;
+                    }
+
+                    XrSwapchainImageWaitInfo waitImg{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                    waitImg.timeout = XR_INFINITE_DURATION;
+                    if (XR_FAILED(xrWaitSwapchainImage(swapchains[eye].handle, &waitImg))) {
+                        XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                        xrReleaseSwapchainImage(swapchains[eye].handle, &relInfo);
+                        allEyesRendered = false;
+                        break;
+                    }
+
+                    glBindFramebuffer(GL_FRAMEBUFFER, swapchains[eye].fbo);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                           swapchains[eye].images[imgIdx].image, 0);
+                    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                              swapchains[eye].depthRbo);
+
+                    glViewport(0, 0, swapchains[eye].width, swapchains[eye].height);
+                    glEnable(GL_DEPTH_TEST);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+                    // Deep dark cinema background (linear values when swapchain is sRGB)
+                    if (isSrgbSwapchain) {
+                        glClearColor(0.0025f, 0.0035f, 0.006f, 1.0f);
+                    } else {
+                        glClearColor(0.03f, 0.04f, 0.06f, 1.0f);
+                    }
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+                    xrmath::Mat4 proj = xrmath::CreateProjectionFov(views[eye].fov, 0.05f, 100.0f);
+                    xrmath::Mat4 view = xrmath::InvertRigid(xrmath::FromPose(views[eye].pose));
+                    xrmath::Mat4 vp = xrmath::Multiply(proj, view);
+
+                    // 1. Draw Browser Cinema Screen with AmblyoBye Dichoptic Shader + 4K RGSS/CAS
+                    {
+                        xrmath::Mat4 mvp = xrmath::Multiply(vp, browserModel);
+                        glUseProgram(dichopticProg);
+                        glUniformMatrix4fv(uDichoptic.mvp, 1, GL_FALSE, mvp.m);
+                        glUniformMatrix4fv(uDichoptic.texMatrix, 1, GL_FALSE, bTexMat);
+                        glUniform1i(uDichoptic.eyeIndex, static_cast<GLint>(eye));
+                        glUniform1f(uDichoptic.therapyEnabled, curTherapy.enabled ? 1.0f : 0.0f);
+                        glUniform1f(uDichoptic.eyeBias, curTherapy.eyeBias);
+                        glUniform1f(uDichoptic.blobScale, curTherapy.blobScale);
+                        glUniform1f(uDichoptic.blobGray, curTherapy.blobGray);
+                        glUniform2f(uDichoptic.blobOffset, blobOffsetX, blobOffsetY);
+                        glUniform1f(uDichoptic.blobSoftness, curTherapy.blobSoftness);
+                        glUniform2f(uDichoptic.cursorUv, browserCursor.x, browserCursor.y);
+                        glUniform1f(uDichoptic.outputSrgb, outputSrgb);
+                        glUniform1f(uDichoptic.sharpenStrength, curTherapy.sharpenStrength);
+
+                        glActiveTexture(GL_TEXTURE0);
+                        glBindTexture(GL_TEXTURE_EXTERNAL_OES, browserTexId);
+                        glUniform1i(uDichoptic.tex, 0);
+
+                        glBindVertexArray(quadVao);
+                        glDrawArrays(GL_TRIANGLES, 0, 6);
+                    }
+
+                    // 2. Draw Control Panel (clean non-dichoptic shader)
+                    if (controlPanelVisible.load()) {
+                        xrmath::Mat4 mvp = xrmath::Multiply(vp, controlModel);
+                        glUseProgram(controlProg);
+                        glUniformMatrix4fv(uControl.mvp, 1, GL_FALSE, mvp.m);
+                        glUniformMatrix4fv(uControl.texMatrix, 1, GL_FALSE, cTexMat);
+                        glUniform2f(uControl.cursorUv, controlCursor.x, controlCursor.y);
+                        glUniform1f(uControl.outputSrgb, outputSrgb);
+
+                        glActiveTexture(GL_TEXTURE0);
+                        glBindTexture(GL_TEXTURE_EXTERNAL_OES, controlTexId);
+                        glUniform1i(uControl.tex, 0);
+
+                        glBindVertexArray(quadVao);
+                        glDrawArrays(GL_TRIANGLES, 0, 6);
+                    }
+
+                    // 3. Draw Controller Laser Beams
+                    glUseProgram(solidProg);
+                    glUniformMatrix4fv(uSolid.mvp, 1, GL_FALSE, vp.m);
+                    if (isSrgbSwapchain) {
+                        glUniform4f(uSolid.color, 0.04f, 0.51f, 0.93f, 0.85f);
+                    } else {
+                        glUniform4f(uSolid.color, 0.22f, 0.74f, 0.97f, 0.85f);
+                    }
+                    glLineWidth(3.0f);
+                    glBindVertexArray(lineVao);
+                    for (int h = 0; h < 2; ++h) {
+                        if (!lasers[h].valid) continue;
+                        float pts[6] = {
+                            lasers[h].start.x, lasers[h].start.y, lasers[h].start.z,
+                            lasers[h].end.x, lasers[h].end.y, lasers[h].end.z
+                        };
+                        glBindBuffer(GL_ARRAY_BUFFER, lineVbo);
+                        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(pts), pts);
+                        glDrawArrays(GL_LINES, 0, 2);
+                    }
+
+                    glBindVertexArray(0);
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+                    XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    xrReleaseSwapchainImage(swapchains[eye].handle, &relInfo);
+
+                    projViews[eye].pose = views[eye].pose;
+                    projViews[eye].fov = views[eye].fov;
+                    projViews[eye].subImage.swapchain = swapchains[eye].handle;
+                    projViews[eye].subImage.imageRect.offset = {0, 0};
+                    projViews[eye].subImage.imageRect.extent = {swapchains[eye].width, swapchains[eye].height};
+                    projViews[eye].subImage.imageArrayIndex = 0;
                 }
 
-                // 3. Draw Controller Laser Beams
-                glUseProgram(solidProg);
-                glUniformMatrix4fv(glGetUniformLocation(solidProg, "uMvp"), 1, GL_FALSE, vp.m);
-                glUniform4f(glGetUniformLocation(solidProg, "uColor"), 0.22f, 0.74f, 0.97f, 0.85f);
-                glLineWidth(3.0f);
-                glBindVertexArray(lineVao);
-                for (int h = 0; h < 2; ++h) {
-                    if (!lasers[h].valid) continue;
-                    float pts[6] = {
-                        lasers[h].start.x, lasers[h].start.y, lasers[h].start.z,
-                        lasers[h].end.x, lasers[h].end.y, lasers[h].end.z
-                    };
-                    glBindBuffer(GL_ARRAY_BUFFER, lineVbo);
-                    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(pts), pts);
-                    glDrawArrays(GL_LINES, 0, 2);
+                if (allEyesRendered) {
+                    projLayer.next = nullptr;
+                    projLayer.space = appSpace;
+                    projLayer.viewCount = viewCount;
+                    projLayer.views = projViews.data();
+                    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&projLayer));
                 }
-
-                glBindVertexArray(0);
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-                XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                xrReleaseSwapchainImage(swapchains[eye].handle, &relInfo);
-
-                projViews[eye].pose = views[eye].pose;
-                projViews[eye].fov = views[eye].fov;
-                projViews[eye].subImage.swapchain = swapchains[eye].handle;
-                projViews[eye].subImage.imageRect.offset = {0, 0};
-                projViews[eye].subImage.imageRect.extent = {swapchains[eye].width, swapchains[eye].height};
-                projViews[eye].subImage.imageArrayIndex = 0;
             }
-
-            projLayer.space = appSpace;
-            projLayer.viewCount = viewCount;
-            projLayer.views = projViews.data();
-            layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&projLayer));
         }
 
         XrFrameEndInfo endInfo{XR_TYPE_FRAME_END_INFO};
@@ -878,31 +1093,53 @@ private:
             if (sc.handle != XR_NULL_HANDLE) xrDestroySwapchain(sc.handle);
         }
         swapchains.clear();
+        viewConfigViews.clear();
 
-        if (browserTexId) glDeleteTextures(1, &browserTexId);
-        if (controlTexId) glDeleteTextures(1, &controlTexId);
-        if (dichopticProg) glDeleteProgram(dichopticProg);
-        if (controlProg) glDeleteProgram(controlProg);
-        if (solidProg) glDeleteProgram(solidProg);
-        if (quadVao) glDeleteVertexArrays(1, &quadVao);
-        if (quadVbo) glDeleteBuffers(1, &quadVbo);
-        if (lineVao) glDeleteVertexArrays(1, &lineVao);
-        if (lineVbo) glDeleteBuffers(1, &lineVbo);
+        if (browserTexId) { glDeleteTextures(1, &browserTexId); browserTexId = 0; }
+        if (controlTexId) { glDeleteTextures(1, &controlTexId); controlTexId = 0; }
+        if (dichopticProg) { glDeleteProgram(dichopticProg); dichopticProg = 0; }
+        if (controlProg) { glDeleteProgram(controlProg); controlProg = 0; }
+        if (solidProg) { glDeleteProgram(solidProg); solidProg = 0; }
+        if (quadVao) { glDeleteVertexArrays(1, &quadVao); quadVao = 0; }
+        if (quadVbo) { glDeleteBuffers(1, &quadVbo); quadVbo = 0; }
+        if (lineVao) { glDeleteVertexArrays(1, &lineVao); lineVao = 0; }
+        if (lineVbo) { glDeleteBuffers(1, &lineVbo); lineVbo = 0; }
 
         for (int i = 0; i < 2; ++i) {
-            if (aimSpaces[i] != XR_NULL_HANDLE) xrDestroySpace(aimSpaces[i]);
+            if (aimSpaces[i] != XR_NULL_HANDLE) {
+                xrDestroySpace(aimSpaces[i]);
+                aimSpaces[i] = XR_NULL_HANDLE;
+            }
+            handStates[i] = {};
+            lasers[i] = {};
         }
-        if (actionSet != XR_NULL_HANDLE) xrDestroyActionSet(actionSet);
-        if (appSpace != XR_NULL_HANDLE) xrDestroySpace(appSpace);
-        if (viewSpace != XR_NULL_HANDLE) xrDestroySpace(viewSpace);
-        if (xrSession != XR_NULL_HANDLE) xrDestroySession(xrSession);
-        if (xrInstance != XR_NULL_HANDLE) xrDestroyInstance(xrInstance);
+        if (actionSet != XR_NULL_HANDLE) { xrDestroyActionSet(actionSet); actionSet = XR_NULL_HANDLE; }
+        aimPoseAction = XR_NULL_HANDLE;
+        triggerAction = XR_NULL_HANDLE;
+        thumbstickAction = XR_NULL_HANDLE;
+        thumbstickClickAction = XR_NULL_HANDLE;
+        bClickAction = XR_NULL_HANDLE;
+        yClickAction = XR_NULL_HANDLE;
+        aClickAction = XR_NULL_HANDLE;
+
+        if (appSpace != XR_NULL_HANDLE) { xrDestroySpace(appSpace); appSpace = XR_NULL_HANDLE; }
+        if (viewSpace != XR_NULL_HANDLE) { xrDestroySpace(viewSpace); viewSpace = XR_NULL_HANDLE; }
+        if (xrSession != XR_NULL_HANDLE) { xrDestroySession(xrSession); xrSession = XR_NULL_HANDLE; }
+        if (xrInstance != XR_NULL_HANDLE) { xrDestroyInstance(xrInstance); xrInstance = XR_NULL_HANDLE; }
+        xrSystemId = XR_NULL_SYSTEM_ID;
+        sessionState = XR_SESSION_STATE_UNKNOWN;
+        sessionRunning = false;
+        isSrgbSwapchain = false;
+        hasFbLayerSettingsExt = false;
+        hasInitialPlacement = false;
 
         if (eglDisplay != EGL_NO_DISPLAY) {
             eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (eglSurface != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglSurface);
-            if (eglContext != EGL_NO_CONTEXT) eglDestroyContext(eglDisplay, eglContext);
+            if (eglSurface != EGL_NO_SURFACE) { eglDestroySurface(eglDisplay, eglSurface); eglSurface = EGL_NO_SURFACE; }
+            if (eglContext != EGL_NO_CONTEXT) { eglDestroyContext(eglDisplay, eglContext); eglContext = EGL_NO_CONTEXT; }
             eglTerminate(eglDisplay);
+            eglDisplay = EGL_NO_DISPLAY;
+            eglConfig = nullptr;
         }
     }
 
@@ -910,11 +1147,14 @@ private:
         JNIEnv* env = nullptr;
         if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
             LOGE("AttachCurrentThread failed");
+            running.store(false);
             return;
         }
 
         if (!InitEGL()) {
             LOGE("InitEGL failed");
+            Cleanup();
+            running.store(false);
             vm->DetachCurrentThread();
             return;
         }
@@ -922,6 +1162,7 @@ private:
         if (!InitOpenXR()) {
             LOGE("InitOpenXR failed");
             Cleanup();
+            running.store(false);
             vm->DetachCurrentThread();
             return;
         }
@@ -938,6 +1179,7 @@ private:
         }
 
         Cleanup();
+        running.store(false);
         vm->DetachCurrentThread();
     }
 };
@@ -997,6 +1239,16 @@ Java_com_amblyobye_browser_NativeBridge_nativeSetControlPanelVisible(JNIEnv*, jo
 JNIEXPORT void JNICALL
 Java_com_amblyobye_browser_NativeBridge_nativeRecenterScreen(JNIEnv*, jobject) {
     gEngine.recenterRequested.store(true);
+}
+
+JNIEXPORT void JNICALL
+Java_com_amblyobye_browser_NativeBridge_nativeSetSurfaceTexMatrix(
+    JNIEnv* env, jobject, jint target, jfloatArray matrix
+) {
+    if (!matrix || env->GetArrayLength(matrix) < 16) return;
+    jfloat elems[16];
+    env->GetFloatArrayRegion(matrix, 0, 16, elems);
+    gEngine.SetSurfaceTexMatrix(static_cast<int>(target), elems);
 }
 
 } // extern "C"
