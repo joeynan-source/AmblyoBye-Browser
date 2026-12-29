@@ -21,4 +21,5 @@ object NativeBridge {
     )
     external fun nativeSetControlPanelVisible(visible: Boolean)
     external fun nativeRecenterScreen()
+    external fun nativeSetSurfaceTexMatrix(target: Int, matrix: FloatArray)
 }

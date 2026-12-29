@@ -29,6 +29,7 @@ class VrControlPresentation(
         fun onForward()
         fun onReload()
         fun onToggleDesktopMode(desktop: Boolean)
+        fun onCycleResolution()
         fun onHidePanel()
         fun onRecenterScreen()
         fun onSettingsChanged(settings: TherapySettings)
@@ -48,6 +49,7 @@ class VrControlPresentation(
     private lateinit var tvUrlInput: TextView
     private lateinit var tvSessionTime: TextView
     private lateinit var btnDesktopMode: Button
+    private lateinit var btnResolution: Button
     private lateinit var btnToggleTherapy: Button
     private lateinit var layoutTherapy: LinearLayout
     private lateinit var layoutKeyboard: LinearLayout
@@ -81,6 +83,7 @@ class VrControlPresentation(
         setContentView(R.layout.presentation_control)
 
         bindViews()
+        tvUrlInput.text = settings.lastUrl
         setupBrowserButtons()
         setupTherapyControls()
         buildVirtualKeyboard()
@@ -91,6 +94,7 @@ class VrControlPresentation(
         tvUrlInput = findViewById(R.id.tvUrlInput)
         tvSessionTime = findViewById(R.id.tvSessionTime)
         btnDesktopMode = findViewById(R.id.btnDesktopMode)
+        btnResolution = findViewById(R.id.btnResolution)
         btnToggleTherapy = findViewById(R.id.btnToggleTherapy)
         layoutTherapy = findViewById(R.id.layoutTherapy)
         layoutKeyboard = findViewById(R.id.layoutKeyboard)
@@ -115,6 +119,7 @@ class VrControlPresentation(
         findViewById<Button>(R.id.btnReload).setOnClickListener { listener.onReload() }
         findViewById<Button>(R.id.btnHidePanel).setOnClickListener { listener.onHidePanel() }
         findViewById<Button>(R.id.btnRecenter).setOnClickListener { listener.onRecenterScreen() }
+        btnResolution.setOnClickListener { listener.onCycleResolution() }
 
         tvUrlInput.setOnClickListener {
             keyboardTarget = KeyboardTarget.URL_BAR
@@ -152,7 +157,7 @@ class VrControlPresentation(
 
     private fun navigateBookmark(url: String) {
         toggleKeyboard(false)
-        setCurrentUrl(url)
+        setCurrentUrl(url, force = true)
         listener.onNavigateUrl(url)
     }
 
@@ -238,6 +243,7 @@ class VrControlPresentation(
 
     private fun syncUiFromSettings() {
         btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
+        updateResolutionLabel()
         btnToggleTherapy.text = if (settings.therapyEnabled) "弱視訓練：開啟中" else "弱視訓練：已暫停"
         btnToggleTherapy.setBackgroundResource(
             if (settings.therapyEnabled) R.drawable.bg_button_accent else R.drawable.bg_button
@@ -250,6 +256,14 @@ class VrControlPresentation(
         seekBlobSoftness.progress = (settings.blobSoftness / 0.01f).toInt().coerceIn(0, 15)
         seekScreenSize.progress = ((settings.screenWidthMeters - 1.5f) / 0.1f).toInt().coerceIn(0, 25)
         updateSliderLabels()
+    }
+
+    fun updateResolutionLabel() {
+        if (!::btnResolution.isInitialized) return
+        btnResolution.text = settings.resolutionLabel()
+        btnResolution.setBackgroundResource(
+            if (settings.resolutionPreset == TherapySettings.RES_4K) R.drawable.bg_button_accent else R.drawable.bg_button
+        )
     }
 
     private fun updateSliderLabels() {
@@ -450,7 +464,8 @@ class VrControlPresentation(
         layoutTherapy.visibility = if (show) View.GONE else View.VISIBLE
     }
 
-    fun setCurrentUrl(url: String) {
+    fun setCurrentUrl(url: String, force: Boolean = false) {
+        if (!force && keyboardVisible && keyboardTarget == KeyboardTarget.URL_BAR) return
         urlBuffer.clear()
         urlBuffer.append(url)
         tvUrlInput.text = url
