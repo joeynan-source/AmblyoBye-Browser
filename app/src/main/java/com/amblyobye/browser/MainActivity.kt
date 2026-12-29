@@ -24,7 +24,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     private val surfaceLock = Any()
     private lateinit var settings: TherapySettings
 
-    private var cachedBrowserTexId: Int = 0
     private var browserSurfaceTexture: SurfaceTexture? = null
     private var browserSurface: Surface? = null
     private var browserVirtualDisplay: VirtualDisplay? = null
@@ -92,7 +91,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         Log.i(TAG, "Native external textures created: browser=$browserTexId control=$controlTexId")
         mainHandler.post {
             if (isFinishing || isDestroyed) return@post
-            cachedBrowserTexId = browserTexId
             setupVirtualDisplays(browserTexId, controlTexId)
         }
     }
@@ -170,18 +168,14 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
 
-        // Try requested resolution first, gracefully falling back if device rejects high-res VirtualDisplay
-        val presetsToTry = when (settings.resolutionPreset) {
-            TherapySettings.RES_4K -> listOf(TherapySettings.RES_4K, TherapySettings.RES_2K, TherapySettings.RES_1080P)
-            TherapySettings.RES_2K -> listOf(TherapySettings.RES_2K, TherapySettings.RES_1080P)
-            else -> listOf(TherapySettings.RES_1080P)
-        }
+        // Lock to 4K UHD (3840x2160 @ 320dpi), with silent hardware fallback only if rejected
+        val candidates = listOf(
+            Triple(3840, 2160, 320),
+            Triple(2560, 1440, 240),
+            Triple(1920, 1080, 200)
+        )
 
-        for (preset in presetsToTry) {
-            settings.resolutionPreset = preset
-            val width = settings.browserWidth()
-            val height = settings.browserHeight()
-            val dpi = settings.browserDpi()
+        for ((width, height, dpi) in candidates) {
             var localSt: SurfaceTexture? = null
             var localSurf: Surface? = null
             var localVd: VirtualDisplay? = null
@@ -237,8 +231,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
                     }
                 ).also { it.show() }
 
-                settings.save(this)
-                controlPresentation?.updateResolutionLabel()
                 Log.i(TAG, "Browser VirtualDisplay created: ${width}x${height} @ ${dpi}dpi")
                 return
             } catch (e: Throwable) {
@@ -370,20 +362,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
 
     override fun onToggleDesktopMode(desktop: Boolean) {
         browserPresentation?.setDesktopMode(desktop)
-    }
-
-    override fun onCycleResolution() {
-        val currentUrl = browserPresentation?.getCurrentUrl() ?: settings.lastUrl
-        settings.resolutionPreset = when (settings.resolutionPreset) {
-            TherapySettings.RES_4K -> TherapySettings.RES_2K
-            TherapySettings.RES_2K -> TherapySettings.RES_1080P
-            else -> TherapySettings.RES_4K
-        }
-        settings.save(this)
-        controlPresentation?.updateResolutionLabel()
-        if (cachedBrowserTexId != 0) {
-            setupBrowserVirtualDisplay(cachedBrowserTexId, currentUrl)
-        }
     }
 
     override fun onHidePanel() {
