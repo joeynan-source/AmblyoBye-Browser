@@ -145,6 +145,8 @@ class VrControlPresentation(
         findViewById<Button>(R.id.btnKeyboard).setOnClickListener {
             if (keyboardVisible) {
                 flushPendingZhuyin()
+                toggleKeyboard(false)
+                keyboardTarget = KeyboardTarget.URL_BAR
             } else {
                 val activeText = if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
                     webInputPreview.toString()
@@ -154,17 +156,20 @@ class VrControlPresentation(
                 zhuyinEngine.syncContextFromText(activeText)
                 refreshCandidates(resetPage = true)
                 updateKeyboardModeUi()
+                toggleKeyboard(true)
             }
-            toggleKeyboard(!keyboardVisible)
         }
         findViewById<Button>(R.id.btnGo).setOnClickListener {
-            if (keyboardTarget == KeyboardTarget.URL_BAR) {
+            if (keyboardVisible && keyboardTarget == KeyboardTarget.WEB_INPUT) {
                 flushPendingZhuyin()
+                toggleKeyboard(false)
+                keyboardTarget = KeyboardTarget.URL_BAR
+                listener.onWebSubmitEnter()
             } else {
-                zhuyinEngine.clearComposing()
+                flushPendingZhuyin()
+                toggleKeyboard(false)
+                listener.onNavigateUrl(urlBuffer.toString())
             }
-            toggleKeyboard(false)
-            listener.onNavigateUrl(urlBuffer.toString())
         }
 
         btnDesktopMode.setOnClickListener {
@@ -740,12 +745,14 @@ class VrControlPresentation(
             "關閉鍵盤" -> {
                 flushPendingZhuyin()
                 toggleKeyboard(false)
+                keyboardTarget = KeyboardTarget.URL_BAR
                 return
             }
             "送出 / 搜尋" -> {
                 flushPendingZhuyin()
                 toggleKeyboard(false)
                 if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
+                    keyboardTarget = KeyboardTarget.URL_BAR
                     listener.onWebSubmitEnter()
                 } else {
                     listener.onNavigateUrl(urlBuffer.toString())

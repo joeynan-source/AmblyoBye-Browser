@@ -106,6 +106,13 @@ class VrBrowserPresentation(
                     onUrlChanged(url)
                 }
             }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (!url.isNullOrBlank()) {
+                    onUrlChanged(url)
+                }
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -423,23 +430,50 @@ class VrBrowserPresentation(
     }
 
     fun submitWebEnter() {
+        if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
                 var el = document.activeElement;
                 while (el && el.shadowRoot && el.shadowRoot.activeElement) {
                     el = el.shadowRoot.activeElement;
                 }
+                if (!el || el === document.body || el === document.documentElement) {
+                    if (window.__abLastFocusedEl && window.__abLastFocusedEl.isConnected) {
+                        el = window.__abLastFocusedEl;
+                        try { el.focus(); } catch(e) {}
+                    }
+                }
                 if (!el) return;
-                var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-                el.dispatchEvent(new KeyboardEvent('keydown', opts));
-                el.dispatchEvent(new KeyboardEvent('keypress', opts));
-                el.dispatchEvent(new KeyboardEvent('keyup', opts));
-                var form = el.closest ? el.closest('form') : el.form;
-                if (form) {
-                    if (form.requestSubmit) {
-                        try { form.requestSubmit(); } catch(e) { form.submit(); }
-                    } else {
-                        form.submit();
+                var startHref = location.href;
+                var makeEvt = function(type) {
+                    var e = new KeyboardEvent(type, {
+                        key: 'Enter',
+                        code: 'Enter',
+                        keyCode: 13,
+                        which: 13,
+                        charCode: 13,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    try { Object.defineProperty(e, 'keyCode', { get: function() { return 13; } }); } catch(_) {}
+                    try { Object.defineProperty(e, 'which', { get: function() { return 13; } }); } catch(_) {}
+                    return e;
+                };
+                var notCanceled = el.dispatchEvent(makeEvt('keydown'));
+                el.dispatchEvent(makeEvt('keypress'));
+                el.dispatchEvent(makeEvt('keyup'));
+
+                if (notCanceled && location.href === startHref) {
+                    var form = el.closest ? el.closest('form') : el.form;
+                    if (form) {
+                        var submitBtn = form.querySelector(
+                            'input[type="submit"][name="btnK"], button[type="submit"][aria-label*="搜尋"], button[type="submit"][aria-label*="Search"], button[type="submit"], input[type="submit"]'
+                        );
+                        if (submitBtn && form.requestSubmit) {
+                            try { form.requestSubmit(submitBtn); } catch(e) { form.submit(); }
+                        } else {
+                            form.submit();
+                        }
                     }
                 }
             })();
