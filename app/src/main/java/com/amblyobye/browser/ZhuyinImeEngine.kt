@@ -78,7 +78,8 @@ class ZhuyinImeEngine(
             try {
                 context.assets.open(DICT_ASSET).use { stream ->
                     BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).useLines { lines ->
-                        lines.forEach { line ->
+                        lines.forEach { rawLine ->
+                            val line = rawLine.removePrefix("\uFEFF")
                             val tab = line.indexOf('\t')
                             if (tab > 0 && tab < line.length - 1) {
                                 dict[line.substring(0, tab)] = line.substring(tab + 1)
@@ -93,7 +94,8 @@ class ZhuyinImeEngine(
             try {
                 context.assets.open(ASSOC_ASSET).use { stream ->
                     BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).useLines { lines ->
-                        lines.forEach { line ->
+                        lines.forEach { rawLine ->
+                            val line = rawLine.removePrefix("\uFEFF")
                             val tab = line.indexOf('\t')
                             if (tab > 0 && tab < line.length - 1) {
                                 val prefix = line.substring(0, tab)
@@ -371,8 +373,11 @@ class ZhuyinImeEngine(
             val lookupKey = if (activeTone == FIRST_TONE_MARKER) base else "$base$activeTone"
             val chars = syllableMap[lookupKey] ?: return emptyList()
             val result = ArrayList<String>(chars.length)
-            for (i in chars.indices) {
-                result.add(chars[i].toString())
+            var idx = 0
+            while (idx < chars.length) {
+                val cp = chars.codePointAt(idx)
+                result.add(String(Character.toChars(cp)))
+                idx += Character.charCount(cp)
             }
             return result
         }
@@ -383,9 +388,13 @@ class ZhuyinImeEngine(
         for (key in tonedKeys) {
             val chars = syllableMap[key] ?: continue
             val limit = if (key == base) 16 else 8
-            val count = minOf(chars.length, limit)
-            for (i in 0 until count) {
-                seen.add(chars[i].toString())
+            var added = 0
+            var idx = 0
+            while (idx < chars.length && added < limit) {
+                val cp = chars.codePointAt(idx)
+                seen.add(String(Character.toChars(cp)))
+                idx += Character.charCount(cp)
+                added++
                 if (seen.size >= 48) return seen.toList()
             }
         }
@@ -397,7 +406,9 @@ class ZhuyinImeEngine(
         val seen = LinkedHashSet<String>(16)
         if (recentContext.length >= 2) {
             val p2 = recentContext.substring(recentContext.length - 2)
-            assocMap[p2]?.forEach { seen.add(it) }
+            assocMap[p2]?.forEach {
+                if (seen.size < 16) seen.add(it)
+            }
         }
         val p1 = recentContext.substring(recentContext.length - 1)
         assocMap[p1]?.forEach {

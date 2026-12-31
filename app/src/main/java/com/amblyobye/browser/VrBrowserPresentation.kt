@@ -52,6 +52,13 @@ class VrBrowserPresentation(
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
+        private const val JS_FIND_ACTIVE_ELEMENT = """
+            var el = document.activeElement;
+            while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+                el = el.shadowRoot.activeElement;
+            }
+        """
+
         private fun isAllowedScheme(url: String): Boolean {
             return url.startsWith("https://", ignoreCase = true) ||
                 url.startsWith("http://", ignoreCase = true)
@@ -125,7 +132,8 @@ class VrBrowserPresentation(
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progressBar.progress = newProgress
+                if (isDestroyed) return
+                progressBar.progress = newProgress.coerceIn(0, 100)
                 progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
 
@@ -163,7 +171,9 @@ class VrBrowserPresentation(
                 customView?.let { fullscreenContainer.removeView(it) }
                 customView = null
                 fullscreenContainer.visibility = View.GONE
-                webView.visibility = View.VISIBLE
+                if (!isDestroyed) {
+                    webView.visibility = View.VISIBLE
+                }
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
             }
@@ -282,10 +292,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function(nx, ny) {
-                var el = document.activeElement;
-                while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-                    el = el.shadowRoot.activeElement;
-                }
+                $JS_FIND_ACTIVE_ELEMENT
                 if (!el) {
                     window.__abLastFocusedEl = null;
                     return "__NONE__";
@@ -351,10 +358,7 @@ class VrBrowserPresentation(
         val escaped = org.json.JSONObject.quote(text)
         val js = """
             (function(ch) {
-                var el = document.activeElement;
-                while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-                    el = el.shadowRoot.activeElement;
-                }
+                $JS_FIND_ACTIVE_ELEMENT
                 if (!el) return;
                 var tag = (el.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -385,10 +389,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
-                var el = document.activeElement;
-                while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-                    el = el.shadowRoot.activeElement;
-                }
+                $JS_FIND_ACTIVE_ELEMENT
                 if (!el) return;
                 var tag = (el.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -424,10 +425,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
-                var el = document.activeElement;
-                while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-                    el = el.shadowRoot.activeElement;
-                }
+                $JS_FIND_ACTIVE_ELEMENT
                 if (!el) return;
                 var tag = (el.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -449,10 +447,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
-                var el = document.activeElement;
-                while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-                    el = el.shadowRoot.activeElement;
-                }
+                $JS_FIND_ACTIVE_ELEMENT
                 if (!el || el === document.body || el === document.documentElement) {
                     if (window.__abLastFocusedEl && window.__abLastFocusedEl.isConnected) {
                         el = window.__abLastFocusedEl;

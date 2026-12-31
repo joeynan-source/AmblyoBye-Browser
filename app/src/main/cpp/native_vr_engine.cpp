@@ -159,7 +159,6 @@ public:
     XrSessionState sessionState = XR_SESSION_STATE_UNKNOWN;
     bool sessionRunning = false;
     bool isSrgbSwapchain = false;
-    bool hasFbLayerSettingsExt = false;
 
     std::vector<XrViewConfigurationView> viewConfigViews;
     std::vector<SwapchainInfo> swapchains;
@@ -312,7 +311,10 @@ private:
     bool InitEGL() {
         eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (eglDisplay == EGL_NO_DISPLAY) return false;
-        if (!eglInitialize(eglDisplay, nullptr, nullptr)) return false;
+        if (!eglInitialize(eglDisplay, nullptr, nullptr)) {
+            eglDisplay = EGL_NO_DISPLAY;
+            return false;
+        }
 
         const EGLint configAttribs[] = {
             EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
@@ -502,11 +504,8 @@ private:
             }
         }
 
-        // NOTE: XR_FB_composition_layer_settings is intentionally NOT enabled.
-        // Chaining XrCompositionLayerSettingsFB onto the projection layer caused
-        // xrEndFrame validation failures on some Quest runtimes (app stuck on loading).
-        hasFbLayerSettingsExt = false;
-
+        // XR_FB_composition_layer_settings is intentionally omitted: chaining it caused
+        // xrEndFrame validation failures on some Quest runtimes.
         std::vector<const char*> extensions = {
             XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
             XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME
@@ -685,9 +684,9 @@ private:
             LOGE("InitActions failed");
             return false;
         }
-        LOGI("OpenXR initialized! Views: %u (%dx%d, sRGB=%d, FBLayerSettings=%d)",
+        LOGI("OpenXR initialized! Views: %u (%dx%d, sRGB=%d)",
              viewCount, swapchains[0].width, swapchains[0].height,
-             isSrgbSwapchain ? 1 : 0, hasFbLayerSettingsExt ? 1 : 0);
+             isSrgbSwapchain ? 1 : 0);
         return true;
     }
 
@@ -869,6 +868,8 @@ private:
         browserCursor = {-1.0f, -1.0f};
         controlCursor = {-1.0f, -1.0f};
 
+        bool toggleTriggeredThisFrame = false;
+
         // Check B / Y buttons to toggle control panel
         XrActionStateBoolean bState{XR_TYPE_ACTION_STATE_BOOLEAN};
         XrActionStateGetInfo getInfo{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -881,10 +882,7 @@ private:
 
         bool byPressed = (bState.isActive && bState.currentState) || (yState.isActive && yState.currentState);
         if (byPressed && !handStates[0].prevTogglePressed) {
-            bool newVis = !controlPanelVisible.load();
-            controlPanelVisible.store(newVis);
-            env->CallVoidMethod(activityGlobalRef, midOnControlPanelToggled, static_cast<jboolean>(newVis));
-            ClearJniException(env);
+            toggleTriggeredThisFrame = true;
         }
         handStates[0].prevTogglePressed = byPressed;
 
@@ -911,10 +909,7 @@ private:
             getInfo.subactionPath = handPaths[i];
             xrGetActionStateBoolean(xrSession, &getInfo, &tsClick);
             if (tsClick.isActive && tsClick.changedSinceLastSync && tsClick.currentState) {
-                panelVis = !controlPanelVisible.load();
-                controlPanelVisible.store(panelVis);
-                env->CallVoidMethod(activityGlobalRef, midOnControlPanelToggled, static_cast<jboolean>(panelVis));
-                ClearJniException(env);
+                toggleTriggeredThisFrame = true;
             }
 
             XrSpaceLocation aimLoc{XR_TYPE_SPACE_LOCATION};
@@ -1011,6 +1006,13 @@ private:
                     ClearJniException(env);
                 }
             }
+        }
+
+        if (toggleTriggeredThisFrame) {
+            const bool newVis = !controlPanelVisible.load();
+            controlPanelVisible.store(newVis);
+            env->CallVoidMethod(activityGlobalRef, midOnControlPanelToggled, static_cast<jboolean>(newVis));
+            ClearJniException(env);
         }
     }
 
@@ -1226,9 +1228,9 @@ private:
 
     void Cleanup() {
         for (auto& sc : swapchains) {
-            if (sc.fbo) glDeleteFramebuffers(1, &sc.fbo);
-            if (sc.depthRbo) glDeleteRenderbuffers(1, &sc.depthRbo);
-            if (sc.handle != XR_NULL_HANDLE) xrDestroySwapchain(sc.handle);
+            if (sc.fbo) { glDeleteFramebuffers(1, &sc.fbo); sc.fbo = 0; }
+            if (sc.depthRbo) { glDeleteRenderbuffers(1, &sc.depthRbo); sc.depthRbo = 0; }
+            if (sc.handle != XR_NULL_HANDLE) { xrDestroySwapchain(sc.handle); sc.handle = XR_NULL_HANDLE; }
         }
         swapchains.clear();
         viewConfigViews.clear();
@@ -1243,11 +1245,16 @@ private:
         if (lineVao) { glDeleteVertexArrays(1, &lineVao); lineVao = 0; }
         if (lineVbo) { glDeleteBuffers(1, &lineVbo); lineVbo = 0; }
 
+        uDichoptic = {};
+        uControl = {};
+        uSolid = {};
+
         for (int i = 0; i < 2; ++i) {
             if (aimSpaces[i] != XR_NULL_HANDLE) {
                 xrDestroySpace(aimSpaces[i]);
                 aimSpaces[i] = XR_NULL_HANDLE;
             }
+            handPaths[i] = XR_NULL_PATH;
             handStates[i] = {};
             lasers[i] = {};
         }
@@ -1268,8 +1275,9 @@ private:
         sessionState = XR_SESSION_STATE_UNKNOWN;
         sessionRunning = false;
         isSrgbSwapchain = false;
-        hasFbLayerSettingsExt = false;
         hasInitialPlacement = false;
+        browserCursor = {-1.0f, -1.0f};
+        controlCursor = {-1.0f, -1.0f};
 
         if (eglDisplay != EGL_NO_DISPLAY) {
             eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
