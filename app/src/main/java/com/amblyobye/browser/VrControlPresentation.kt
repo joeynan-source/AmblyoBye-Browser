@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class VrControlPresentation(
     context: Context,
@@ -47,6 +48,7 @@ class VrControlPresentation(
         const val WIDTH = 1400
         const val HEIGHT = 640
         private const val CANDIDATES_PER_PAGE = 9
+        private const val MAX_INPUT_LENGTH = 2048
     }
 
     private lateinit var tvUrlInput: TextView
@@ -223,49 +225,49 @@ class VrControlPresentation(
             listener.onSettingsChanged(settings)
         }
         findViewById<Button>(R.id.btnResetSettings).setOnClickListener {
-            settings.therapyEnabled = true
-            settings.eyeBias = 0.50f
-            settings.blobScale = 2.0f
-            settings.blobGray = 70f
-            settings.blobTimerSec = 5.0f
-            settings.blobSoftness = 0.03f
-            settings.screenWidthMeters = 2.6f
+            settings.resetTherapyDefaults()
             syncUiFromSettings()
             listener.onSettingsChanged(settings)
         }
 
         seekEyeBias.setOnSeekBarChangeListener(simpleSeekListener { p ->
             settings.eyeBias = p / 100f
+            settings.clampInPlace()
             updateSliderLabels()
             listener.onSettingsChanged(settings)
         })
 
         seekBlobScale.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            settings.blobScale = 0.5f + p * 0.1f
+            settings.blobScale = TherapySettings.MIN_BLOB_SCALE + p * 0.1f
+            settings.clampInPlace()
             updateSliderLabels()
             listener.onSettingsChanged(settings)
         })
 
         seekBlobGray.setOnSeekBarChangeListener(simpleSeekListener { p ->
             settings.blobGray = p.toFloat()
+            settings.clampInPlace()
             updateSliderLabels()
             listener.onSettingsChanged(settings)
         })
 
         seekBlobTimer.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            settings.blobTimerSec = 1.0f + p.toFloat()
+            settings.blobTimerSec = TherapySettings.MIN_BLOB_TIMER_SEC + p.toFloat()
+            settings.clampInPlace()
             updateSliderLabels()
             listener.onSettingsChanged(settings)
         })
 
         seekBlobSoftness.setOnSeekBarChangeListener(simpleSeekListener { p ->
             settings.blobSoftness = p * 0.01f
+            settings.clampInPlace()
             updateSliderLabels()
             listener.onSettingsChanged(settings)
         })
 
         seekScreenSize.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            settings.screenWidthMeters = 1.5f + p * 0.1f
+            settings.screenWidthMeters = TherapySettings.MIN_SCREEN_WIDTH_METERS + p * 0.1f
+            settings.clampInPlace()
             updateSliderLabels()
             listener.onSettingsChanged(settings)
         })
@@ -281,23 +283,27 @@ class VrControlPresentation(
         }
 
     private fun syncUiFromSettings() {
+        settings.clampInPlace()
         btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
         btnToggleTherapy.text = if (settings.therapyEnabled) "弱視訓練：開啟中" else "弱視訓練：已暫停"
         btnToggleTherapy.setBackgroundResource(
             if (settings.therapyEnabled) R.drawable.bg_button_accent else R.drawable.bg_button
         )
 
-        seekEyeBias.progress = (settings.eyeBias * 100f).toInt().coerceIn(0, 100)
-        seekBlobScale.progress = ((settings.blobScale - 0.5f) / 0.1f).toInt().coerceIn(0, 55)
-        seekBlobGray.progress = settings.blobGray.toInt().coerceIn(0, 255)
-        seekBlobTimer.progress = (settings.blobTimerSec - 1.0f).toInt().coerceIn(0, 29)
-        seekBlobSoftness.progress = (settings.blobSoftness / 0.01f).toInt().coerceIn(0, 15)
-        seekScreenSize.progress = ((settings.screenWidthMeters - 1.5f) / 0.1f).toInt().coerceIn(0, 25)
+        seekEyeBias.progress = (settings.eyeBias * 100f).roundToInt().coerceIn(0, 100)
+        seekBlobScale.progress =
+            ((settings.blobScale - TherapySettings.MIN_BLOB_SCALE) / 0.1f).roundToInt().coerceIn(0, 55)
+        seekBlobGray.progress = settings.blobGray.roundToInt().coerceIn(0, 255)
+        seekBlobTimer.progress =
+            (settings.blobTimerSec - TherapySettings.MIN_BLOB_TIMER_SEC).roundToInt().coerceIn(0, 29)
+        seekBlobSoftness.progress = (settings.blobSoftness / 0.01f).roundToInt().coerceIn(0, 15)
+        seekScreenSize.progress =
+            ((settings.screenWidthMeters - TherapySettings.MIN_SCREEN_WIDTH_METERS) / 0.1f).roundToInt().coerceIn(0, 25)
         updateSliderLabels()
     }
 
     private fun updateSliderLabels() {
-        val leftPct = ((1f - settings.eyeBias) * 100f).toInt()
+        val leftPct = ((1f - settings.eyeBias) * 100f).roundToInt().coerceIn(0, 100)
         val rightPct = 100 - leftPct
         tvEyeBias.text = String.format(
             Locale.US,
@@ -305,7 +311,7 @@ class VrControlPresentation(
             settings.eyeBias, leftPct, rightPct
         )
         tvBlobScale.text = String.format(Locale.US, "斑塊密度 (Blob Scale)：%.1f", settings.blobScale)
-        tvBlobGray.text = String.format(Locale.US, "遮罩灰階色 (Blob Gray)：%d", settings.blobGray.toInt())
+        tvBlobGray.text = String.format(Locale.US, "遮罩灰階色 (Blob Gray)：%d", settings.blobGray.roundToInt())
         tvBlobTimer.text = String.format(Locale.US, "斑塊變換間隔 (Blob Timer)：%.0f 秒", settings.blobTimerSec)
         tvBlobSoftness.text = String.format(Locale.US, "斑塊邊緣柔化 (Soft Edge)：%.2f", settings.blobSoftness)
         tvScreenSize.text = String.format(Locale.US, "劇院螢幕寬度 (Screen Size)：%.1f m", settings.screenWidthMeters)
@@ -641,10 +647,17 @@ class VrControlPresentation(
     private fun commitTextToActiveTarget(text: String) {
         if (text.isEmpty()) return
         if (keyboardTarget == KeyboardTarget.WEB_INPUT) {
-            webInputPreview.append(text)
-            listener.onWebTypeText(text)
+            val remaining = MAX_INPUT_LENGTH - webInputPreview.length
+            if (remaining > 0) {
+                val bounded = text.take(remaining)
+                webInputPreview.append(bounded)
+                listener.onWebTypeText(bounded)
+            }
         } else {
-            urlBuffer.append(text)
+            val remaining = MAX_INPUT_LENGTH - urlBuffer.length
+            if (remaining > 0) {
+                urlBuffer.append(text.take(remaining))
+            }
         }
         updateUrlDisplay()
     }
@@ -708,7 +721,7 @@ class VrControlPresentation(
         }
         keyboardTarget = KeyboardTarget.WEB_INPUT
         webInputPreview.clear()
-        webInputPreview.append(currentFieldValue)
+        webInputPreview.append(currentFieldValue.take(MAX_INPUT_LENGTH))
         refreshCandidates(resetPage = true)
         updateKeyboardModeUi()
         toggleKeyboard(true)
@@ -844,15 +857,16 @@ class VrControlPresentation(
     fun setCurrentUrl(url: String, force: Boolean = false) {
         if (!force && keyboardVisible && keyboardTarget == KeyboardTarget.URL_BAR) return
         urlBuffer.clear()
-        urlBuffer.append(url)
+        urlBuffer.append(url.take(MAX_INPUT_LENGTH))
         updateUrlDisplay()
     }
 
     fun updateSessionSeconds(totalSeconds: Int) {
         if (!::tvSessionTime.isInitialized) return
-        val h = totalSeconds / 3600
-        val m = (totalSeconds % 3600) / 60
-        val s = totalSeconds % 60
+        val safeSeconds = totalSeconds.coerceAtLeast(0)
+        val h = safeSeconds / 3600
+        val m = (safeSeconds % 3600) / 60
+        val s = safeSeconds % 60
         tvSessionTime.text = if (h > 0) {
             String.format(Locale.US, "本次訓練：%dh %02dm", h, m)
         } else {
@@ -861,6 +875,7 @@ class VrControlPresentation(
     }
 
     fun injectPointer(action: Int, normX: Float, normY: Float) {
+        if (!normX.isFinite() || !normY.isFinite()) return
         val x = (normX.coerceIn(0f, 1f)) * WIDTH
         val y = (normY.coerceIn(0f, 1f)) * HEIGHT
         val now = SystemClock.uptimeMillis()

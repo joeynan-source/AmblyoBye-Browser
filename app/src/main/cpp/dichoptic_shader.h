@@ -1,6 +1,7 @@
 #pragma once
 
-static const char* kQuadVertexShader = R"(#version 300 es
+inline constexpr const char* kQuadVertexShader = R"(#version 300 es
+precision highp float;
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUv;
 
@@ -18,7 +19,7 @@ void main() {
 
 // AmblyoBye-faithful Dichoptic Gradient Noise Blob Mask Shader for Browser Video Screen
 // Enhanced with 4-tap RGSS supersampling, Contrast-Adaptive Sharpening (CAS), and true sRGB-to-Linear output
-static const char* kDichopticFragmentShader = R"(#version 300 es
+inline constexpr const char* kDichopticFragmentShader = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision highp float;
 
@@ -73,7 +74,9 @@ vec2 gradDir(vec2 p) {
     float x = mod((34.0 * p.x + 1.0) * p.x, 289.0) + p.y;
     x = mod((34.0 * x + 1.0) * x, 289.0);
     x = fract(x / 41.0) * 2.0 - 1.0;
-    return normalize(vec2(x - floor(x + 0.5), abs(x) - 0.5));
+    vec2 g = vec2(x - floor(x + 0.5), abs(x) - 0.5);
+    float gLen = length(g);
+    return (gLen > 1e-5) ? (g / gLen) : vec2(1.0, 0.0);
 }
 
 float gradientNoise(vec2 p) {
@@ -90,34 +93,36 @@ float gradientNoise(vec2 p) {
 void main() {
     // Android top-left logical UV for cursor & dichoptic noise mask
     vec2 uiUv = vec2(vUv.x, 1.0 - vUv.y);
-    vec3 videoColor = sampleEnhanced(vTexUv, uSharpenStrength);
+    vec3 videoColor = sampleEnhanced(vTexUv, clamp(uSharpenStrength, 0.0, 1.0));
 
     if (uTherapyEnabled > 0.5) {
+        float eyeBias = clamp(uEyeBias, 0.0, 1.0);
+        float blobScale = max(uBlobScale, 0.1);
+        float blobGray = clamp(uBlobGray, 0.0, 1.0);
+        float edge = clamp(uBlobSoftness, 0.001, 0.5);
+
         // Aspect-corrected UVs (16:9) so blobs are circular rather than stretched
-        vec2 noiseUv = vec2(uiUv.x * 1.7778, uiUv.y) * uBlobScale + uBlobOffset;
+        vec2 noiseUv = vec2(uiUv.x * 1.7777778, uiUv.y) * blobScale + uBlobOffset;
         float n = clamp(gradientNoise(noiseUv), 0.0, 1.0);
 
-        float edge = max(uBlobSoftness, 0.001);
         float maskAlpha = 0.0;
-
-        if (uEyeBias <= 0.005) {
+        if (eyeBias <= 0.005) {
             maskAlpha = (uEyeIndex == 0) ? 0.0 : 1.0;
-        } else if (uEyeBias >= 0.995) {
+        } else if (eyeBias >= 0.995) {
             maskAlpha = (uEyeIndex == 0) ? 1.0 : 0.0;
         } else {
-            // Left eye (0) sees regions where n >= uEyeBias (masked where n < uEyeBias)
-            // Right eye (1) sees complementary regions where n < uEyeBias (masked where n >= uEyeBias)
-            float stepVal = smoothstep(uEyeBias - edge, uEyeBias + edge, n);
+            // Left eye (0) sees regions where n >= eyeBias (masked where n < eyeBias)
+            // Right eye (1) sees complementary regions where n < eyeBias (masked where n >= eyeBias)
+            float stepVal = smoothstep(eyeBias - edge, eyeBias + edge, n);
             maskAlpha = (uEyeIndex == 0) ? (1.0 - stepVal) : stepVal;
         }
 
-        vec3 blobCol = vec3(uBlobGray);
-        videoColor = mix(videoColor, blobCol, maskAlpha);
+        videoColor = mix(videoColor, vec3(blobGray), clamp(maskAlpha, 0.0, 1.0));
     }
 
     // Draw VR laser cursor dot on screen
-    if (uCursorUv.x >= 0.0 && uCursorUv.y >= 0.0) {
-        vec2 delta = (uiUv - uCursorUv) * vec2(1.7778, 1.0);
+    if (uCursorUv.x >= 0.0 && uCursorUv.x <= 1.0 && uCursorUv.y >= 0.0 && uCursorUv.y <= 1.0) {
+        vec2 delta = (uiUv - uCursorUv) * vec2(1.7777778, 1.0);
         float dist = length(delta);
         if (dist < 0.012) {
             float ring = smoothstep(0.007, 0.011, dist);
@@ -135,7 +140,7 @@ void main() {
 )";
 
 // Clean Non-Dichoptic Shader for Control Panel (always readable to both eyes)
-static const char* kControlPanelFragmentShader = R"(#version 300 es
+inline constexpr const char* kControlPanelFragmentShader = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision highp float;
 
@@ -167,7 +172,7 @@ void main() {
         texture(uTex, vTexUv - o2)
     );
 
-    if (uCursorUv.x >= 0.0 && uCursorUv.y >= 0.0) {
+    if (uCursorUv.x >= 0.0 && uCursorUv.x <= 1.0 && uCursorUv.y >= 0.0 && uCursorUv.y <= 1.0) {
         vec2 delta = (uiUv - uCursorUv) * vec2(2.1875, 1.0);
         float dist = length(delta);
         if (dist < 0.016) {
@@ -187,7 +192,8 @@ void main() {
 )";
 
 // Simple solid-color shader for laser pointers & cinema environment lines
-static const char* kSolidVertexShader = R"(#version 300 es
+inline constexpr const char* kSolidVertexShader = R"(#version 300 es
+precision highp float;
 layout(location = 0) in vec3 aPos;
 uniform mat4 uMvp;
 void main() {
@@ -195,8 +201,8 @@ void main() {
 }
 )";
 
-static const char* kSolidFragmentShader = R"(#version 300 es
-precision mediump float;
+inline constexpr const char* kSolidFragmentShader = R"(#version 300 es
+precision highp float;
 uniform vec4 uColor;
 out vec4 fragColor;
 void main() {

@@ -22,6 +22,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val surfaceLock = Any()
+    private val isDestroyedFlag = AtomicBoolean(false)
     private lateinit var settings: TherapySettings
 
     private var browserSurfaceTexture: SurfaceTexture? = null
@@ -54,6 +55,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        isDestroyedFlag.set(false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Attach a lightweight SurfaceView so Quest WindowManager grants full VR window focus
         setContentView(SurfaceView(this))
@@ -79,7 +81,9 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(timerRunnable)
+        isDestroyedFlag.set(true)
+        isActivityPaused = true
+        mainHandler.removeCallbacksAndMessages(null)
         NativeBridge.nativeStop()
         teardownVirtualDisplays()
         super.onDestroy()
@@ -88,9 +92,10 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     // Called from native OpenXR render thread via JNI
     @Suppress("unused")
     fun onNativeTexturesCreated(browserTexId: Int, controlTexId: Int) {
+        if (isDestroyedFlag.get()) return
         Log.i(TAG, "Native external textures created: browser=$browserTexId control=$controlTexId")
         mainHandler.post {
-            if (isFinishing || isDestroyed) return@post
+            if (isDestroyedFlag.get() || isFinishing || isDestroyed) return@post
             setupVirtualDisplays(browserTexId, controlTexId)
         }
     }
@@ -127,11 +132,12 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     // Called from native OpenXR render thread via JNI
     @Suppress("unused")
     fun onPointerEvent(target: Int, action: Int, normX: Float, normY: Float) {
+        if (isDestroyedFlag.get() || !normX.isFinite() || !normY.isFinite()) return
         mainHandler.post {
-            if (isFinishing || isDestroyed) return@post
+            if (isDestroyedFlag.get() || isFinishing || isDestroyed) return@post
             if (target == 0) {
                 browserPresentation?.injectPointer(action, normX, normY)
-            } else {
+            } else if (target == 1) {
                 controlPresentation?.injectPointer(action, normX, normY)
             }
         }
@@ -140,8 +146,9 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     // Called from native OpenXR render thread via JNI
     @Suppress("unused")
     fun onScrollEvent(target: Int, deltaX: Float, deltaY: Float) {
+        if (isDestroyedFlag.get() || !deltaX.isFinite() || !deltaY.isFinite()) return
         mainHandler.post {
-            if (isFinishing || isDestroyed) return@post
+            if (isDestroyedFlag.get() || isFinishing || isDestroyed) return@post
             if (target == 0) {
                 browserPresentation?.injectScroll(deltaX, deltaY)
             }
@@ -221,9 +228,9 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
                     initialUrl = initialUrl,
                     desktopMode = settings.desktopMode,
                     onUrlChanged = { url ->
-                        settings.lastUrl = url
+                        settings.lastUrl = TherapySettings.sanitizeUrl(url)
                         settings.save(this)
-                        controlPresentation?.setCurrentUrl(url)
+                        controlPresentation?.setCurrentUrl(settings.lastUrl)
                     },
                     onEditableFieldFocused = { currentText ->
                         NativeBridge.nativeSetControlPanelVisible(true)
@@ -333,6 +340,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     }
 
     private fun pushSettingsToNative() {
+        settings.clampInPlace()
         NativeBridge.nativeUpdateTherapyParams(
             enabled = settings.therapyEnabled,
             eyeBias = settings.eyeBias,

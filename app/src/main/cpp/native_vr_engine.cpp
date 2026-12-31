@@ -88,6 +88,21 @@ struct SolidUniforms {
     GLint color = -1;
 };
 
+inline float SanitizeFloat(float v, float minVal, float maxVal, float fallback) {
+    if (!std::isfinite(v)) return fallback;
+    return std::clamp(v, minVal, maxVal);
+}
+
+inline void CopyBounded(char* dst, size_t dstSize, const char* src) {
+    if (!dst || dstSize == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    std::strncpy(dst, src, dstSize - 1);
+    dst[dstSize - 1] = '\0';
+}
+
 inline void SetDefaultFlipMatrix(float m[16]) {
     std::memset(m, 0, sizeof(float) * 16);
     m[0] = 1.0f;
@@ -106,6 +121,8 @@ inline void ClearJniException(JNIEnv* env) {
 
 class AmblyoByeVrEngine {
 public:
+    std::mutex lifecycleMutex;
+
     JavaVM* vm = nullptr;
     jobject activityGlobalRef = nullptr;
     jmethodID midOnTexturesCreated = nullptr;
@@ -208,6 +225,8 @@ public:
     }
 
     bool Start(JNIEnv* env, jobject activity) {
+        std::lock_guard<std::mutex> lock(lifecycleMutex);
+        if (!env || !activity) return false;
         if (running.load()) return true;
         if (renderThread.joinable()) {
             renderThread.join();
@@ -216,9 +235,22 @@ public:
             env->DeleteGlobalRef(activityGlobalRef);
             activityGlobalRef = nullptr;
         }
-        env->GetJavaVM(&vm);
+        if (env->GetJavaVM(&vm) != JNI_OK || !vm) {
+            LOGE("GetJavaVM failed");
+            return false;
+        }
         activityGlobalRef = env->NewGlobalRef(activity);
+        if (!activityGlobalRef) {
+            LOGE("NewGlobalRef failed");
+            return false;
+        }
         jclass cls = env->GetObjectClass(activity);
+        if (!cls) {
+            ClearJniException(env);
+            env->DeleteGlobalRef(activityGlobalRef);
+            activityGlobalRef = nullptr;
+            return false;
+        }
         midOnTexturesCreated = env->GetMethodID(cls, "onNativeTexturesCreated", "(II)V");
         midUpdateSurfaceTextures = env->GetMethodID(cls, "updateSurfaceTextures", "()V");
         midOnPointerEvent = env->GetMethodID(cls, "onPointerEvent", "(IIFF)V");
@@ -226,8 +258,21 @@ public:
         midOnControlPanelToggled = env->GetMethodID(cls, "onControlPanelToggled", "(Z)V");
         env->DeleteLocalRef(cls);
 
-        SetDefaultFlipMatrix(browserTexMatrix);
-        SetDefaultFlipMatrix(controlTexMatrix);
+        if (env->ExceptionCheck() ||
+            !midOnTexturesCreated || !midUpdateSurfaceTextures ||
+            !midOnPointerEvent || !midOnScrollEvent || !midOnControlPanelToggled) {
+            ClearJniException(env);
+            LOGE("Failed to resolve required MainActivity JNI callbacks");
+            env->DeleteGlobalRef(activityGlobalRef);
+            activityGlobalRef = nullptr;
+            return false;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(texMatrixMutex);
+            SetDefaultFlipMatrix(browserTexMatrix);
+            SetDefaultFlipMatrix(controlTexMatrix);
+        }
         recenterRequested.store(true);
         hasInitialPlacement = false;
         handStates[0] = {};
@@ -239,19 +284,31 @@ public:
     }
 
     void Stop(JNIEnv* env) {
-        running.store(false);
-        if (renderThread.joinable()) {
-            renderThread.join();
+        std::thread threadToJoin;
+        jobject refToDelete = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            running.store(false);
+            if (renderThread.joinable()) {
+                threadToJoin = std::move(renderThread);
+            }
         }
-        if (activityGlobalRef) {
-            env->DeleteGlobalRef(activityGlobalRef);
-            activityGlobalRef = nullptr;
+        if (threadToJoin.joinable()) {
+            threadToJoin.join();
+        }
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            if (!running.load() && activityGlobalRef) {
+                refToDelete = activityGlobalRef;
+                activityGlobalRef = nullptr;
+            }
+        }
+        if (refToDelete && env) {
+            env->DeleteGlobalRef(refToDelete);
         }
     }
 
 private:
-    struct Vec2 { float x, y; };
-
     bool InitEGL() {
         eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (eglDisplay == EGL_NO_DISPLAY) return false;
@@ -297,6 +354,7 @@ private:
 
     GLuint CompileShader(GLenum type, const char* src) {
         GLuint sh = glCreateShader(type);
+        if (!sh) return 0;
         glShaderSource(sh, 1, &src, nullptr);
         glCompileShader(sh);
         GLint ok = 0;
@@ -305,6 +363,8 @@ private:
             char logBuf[1024];
             glGetShaderInfoLog(sh, sizeof(logBuf), nullptr, logBuf);
             LOGE("Shader compile error: %s", logBuf);
+            glDeleteShader(sh);
+            return 0;
         }
         return sh;
     }
@@ -312,19 +372,33 @@ private:
     GLuint CreateProgram(const char* vsSrc, const char* fsSrc) {
         GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc);
         GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSrc);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            return 0;
+        }
         GLuint prog = glCreateProgram();
+        if (!prog) {
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            return 0;
+        }
         glAttachShader(prog, vs);
         glAttachShader(prog, fs);
         glLinkProgram(prog);
         GLint ok = 0;
         glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        glDetachShader(prog, vs);
+        glDetachShader(prog, fs);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
         if (!ok) {
             char logBuf[1024];
             glGetProgramInfoLog(prog, sizeof(logBuf), nullptr, logBuf);
             LOGE("Program link error: %s", logBuf);
+            glDeleteProgram(prog);
+            return 0;
         }
-        glDeleteShader(vs);
-        glDeleteShader(fs);
         return prog;
     }
 
@@ -340,10 +414,14 @@ private:
         return tex;
     }
 
-    void InitGLResources(JNIEnv* env) {
+    bool InitGLResources(JNIEnv* env) {
         dichopticProg = CreateProgram(kQuadVertexShader, kDichopticFragmentShader);
         controlProg = CreateProgram(kQuadVertexShader, kControlPanelFragmentShader);
         solidProg = CreateProgram(kSolidVertexShader, kSolidFragmentShader);
+        if (!dichopticProg || !controlProg || !solidProg) {
+            LOGE("Failed to create GL shader programs");
+            return false;
+        }
 
         // Cache uniform locations once instead of querying every frame
         uDichoptic.mvp = glGetUniformLocation(dichopticProg, "uMvp");
@@ -406,6 +484,7 @@ private:
                             static_cast<jint>(browserTexId),
                             static_cast<jint>(controlTexId));
         ClearJniException(env);
+        return true;
     }
 
     bool InitOpenXR() {
@@ -439,9 +518,9 @@ private:
 
         XrInstanceCreateInfo createInfo{XR_TYPE_INSTANCE_CREATE_INFO};
         createInfo.next = &androidCreateInfo;
-        std::strncpy(createInfo.applicationInfo.applicationName, "AmblyoBye Browser", XR_MAX_APPLICATION_NAME_SIZE - 1);
+        CopyBounded(createInfo.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE, "AmblyoBye Browser");
         createInfo.applicationInfo.applicationVersion = 1;
-        std::strncpy(createInfo.applicationInfo.engineName, "AmblyoByeNativeXR", XR_MAX_ENGINE_NAME_SIZE - 1);
+        CopyBounded(createInfo.applicationInfo.engineName, XR_MAX_ENGINE_NAME_SIZE, "AmblyoByeNativeXR");
         createInfo.applicationInfo.engineVersion = 1;
         createInfo.applicationInfo.apiVersion = XR_API_VERSION_1_0;
         createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
@@ -487,28 +566,48 @@ private:
         XrReferenceSpaceCreateInfo spaceInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
         spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
         spaceInfo.poseInReferenceSpace = {{0, 0, 0, 1}, {0, 0, 0}};
-        xrCreateReferenceSpace(xrSession, &spaceInfo, &appSpace);
+        res = xrCreateReferenceSpace(xrSession, &spaceInfo, &appSpace);
+        if (XR_FAILED(res)) {
+            LOGE("xrCreateReferenceSpace(LOCAL) failed: %d", res);
+            return false;
+        }
 
         spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
-        xrCreateReferenceSpace(xrSession, &spaceInfo, &viewSpace);
+        res = xrCreateReferenceSpace(xrSession, &spaceInfo, &viewSpace);
+        if (XR_FAILED(res)) {
+            LOGE("xrCreateReferenceSpace(VIEW) failed: %d", res);
+            return false;
+        }
 
         // Swapchains
         uint32_t viewCount = 0;
-        xrEnumerateViewConfigurationViews(xrInstance, xrSystemId,
-                                          XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &viewCount, nullptr);
-        if (viewCount == 0) {
-            LOGE("No stereo views reported by OpenXR runtime");
+        res = xrEnumerateViewConfigurationViews(xrInstance, xrSystemId,
+                                                XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &viewCount, nullptr);
+        if (XR_FAILED(res) || viewCount == 0) {
+            LOGE("No stereo views reported by OpenXR runtime: res=%d count=%u", res, viewCount);
             return false;
         }
-        viewConfigViews.resize(viewCount, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
-        xrEnumerateViewConfigurationViews(xrInstance, xrSystemId,
-                                          XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, viewCount, &viewCount,
-                                          viewConfigViews.data());
+        viewConfigViews.assign(viewCount, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+        res = xrEnumerateViewConfigurationViews(xrInstance, xrSystemId,
+                                                XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, viewCount, &viewCount,
+                                                viewConfigViews.data());
+        if (XR_FAILED(res) || viewCount == 0) {
+            LOGE("xrEnumerateViewConfigurationViews(fill) failed: %d", res);
+            return false;
+        }
 
         uint32_t fmtCount = 0;
-        xrEnumerateSwapchainFormats(xrSession, 0, &fmtCount, nullptr);
+        res = xrEnumerateSwapchainFormats(xrSession, 0, &fmtCount, nullptr);
+        if (XR_FAILED(res) || fmtCount == 0) {
+            LOGE("xrEnumerateSwapchainFormats failed: res=%d count=%u", res, fmtCount);
+            return false;
+        }
         std::vector<int64_t> formats(fmtCount);
-        xrEnumerateSwapchainFormats(xrSession, fmtCount, &fmtCount, formats.data());
+        res = xrEnumerateSwapchainFormats(xrSession, fmtCount, &fmtCount, formats.data());
+        if (XR_FAILED(res) || formats.empty()) {
+            LOGE("xrEnumerateSwapchainFormats(fill) failed: %d", res);
+            return false;
+        }
 
         int64_t chosenFormat = GL_SRGB8_ALPHA8;
         bool foundSrgb = false;
@@ -562,10 +661,18 @@ private:
             swapchains[i].height = static_cast<int32_t>(scInfo.height);
 
             uint32_t imgCount = 0;
-            xrEnumerateSwapchainImages(swapchains[i].handle, 0, &imgCount, nullptr);
-            swapchains[i].images.resize(imgCount, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
-            xrEnumerateSwapchainImages(swapchains[i].handle, imgCount, &imgCount,
-                                       reinterpret_cast<XrSwapchainImageBaseHeader*>(swapchains[i].images.data()));
+            res = xrEnumerateSwapchainImages(swapchains[i].handle, 0, &imgCount, nullptr);
+            if (XR_FAILED(res) || imgCount == 0) {
+                LOGE("xrEnumerateSwapchainImages failed: res=%d count=%u", res, imgCount);
+                return false;
+            }
+            swapchains[i].images.assign(imgCount, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+            res = xrEnumerateSwapchainImages(swapchains[i].handle, imgCount, &imgCount,
+                                             reinterpret_cast<XrSwapchainImageBaseHeader*>(swapchains[i].images.data()));
+            if (XR_FAILED(res) || swapchains[i].images.empty()) {
+                LOGE("xrEnumerateSwapchainImages(fill) failed: %d", res);
+                return false;
+            }
 
             glGenFramebuffers(1, &swapchains[i].fbo);
             glGenRenderbuffers(1, &swapchains[i].depthRbo);
@@ -574,47 +681,56 @@ private:
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
         }
 
-        InitActions();
+        if (!InitActions()) {
+            LOGE("InitActions failed");
+            return false;
+        }
         LOGI("OpenXR initialized! Views: %u (%dx%d, sRGB=%d, FBLayerSettings=%d)",
              viewCount, swapchains[0].width, swapchains[0].height,
              isSrgbSwapchain ? 1 : 0, hasFbLayerSettingsExt ? 1 : 0);
         return true;
     }
 
-    void InitActions() {
+    bool InitActions() {
         XrActionSetCreateInfo asInfo{XR_TYPE_ACTION_SET_CREATE_INFO};
-        std::strcpy(asInfo.actionSetName, "gameplay");
-        std::strcpy(asInfo.localizedActionSetName, "Browser Controls");
-        xrCreateActionSet(xrInstance, &asInfo, &actionSet);
+        CopyBounded(asInfo.actionSetName, XR_MAX_ACTION_SET_NAME_SIZE, "gameplay");
+        CopyBounded(asInfo.localizedActionSetName, XR_MAX_LOCALIZED_ACTION_SET_NAME_SIZE, "Browser Controls");
+        if (XR_FAILED(xrCreateActionSet(xrInstance, &asInfo, &actionSet))) return false;
 
-        xrStringToPath(xrInstance, "/user/hand/left", &handPaths[0]);
-        xrStringToPath(xrInstance, "/user/hand/right", &handPaths[1]);
+        if (XR_FAILED(xrStringToPath(xrInstance, "/user/hand/left", &handPaths[0])) ||
+            XR_FAILED(xrStringToPath(xrInstance, "/user/hand/right", &handPaths[1]))) {
+            return false;
+        }
 
-        auto createAction = [&](const char* name, XrActionType type, bool subPaths, XrAction& out) {
+        auto createAction = [&](const char* name, XrActionType type, bool subPaths, XrAction& out) -> bool {
             XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
             info.actionType = type;
-            std::strcpy(info.actionName, name);
-            std::strcpy(info.localizedActionName, name);
+            CopyBounded(info.actionName, XR_MAX_ACTION_NAME_SIZE, name);
+            CopyBounded(info.localizedActionName, XR_MAX_LOCALIZED_ACTION_NAME_SIZE, name);
             if (subPaths) {
                 info.countSubactionPaths = 2;
                 info.subactionPaths = handPaths;
             }
-            xrCreateAction(actionSet, &info, &out);
+            return XR_SUCCEEDED(xrCreateAction(actionSet, &info, &out));
         };
 
-        createAction("aim_pose", XR_ACTION_TYPE_POSE_INPUT, true, aimPoseAction);
-        createAction("trigger", XR_ACTION_TYPE_FLOAT_INPUT, true, triggerAction);
-        createAction("thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, true, thumbstickAction);
-        createAction("thumbstick_click", XR_ACTION_TYPE_BOOLEAN_INPUT, true, thumbstickClickAction);
-        createAction("b_click", XR_ACTION_TYPE_BOOLEAN_INPUT, false, bClickAction);
-        createAction("y_click", XR_ACTION_TYPE_BOOLEAN_INPUT, false, yClickAction);
-        createAction("a_click", XR_ACTION_TYPE_BOOLEAN_INPUT, false, aClickAction);
+        if (!createAction("aim_pose", XR_ACTION_TYPE_POSE_INPUT, true, aimPoseAction) ||
+            !createAction("trigger", XR_ACTION_TYPE_FLOAT_INPUT, true, triggerAction) ||
+            !createAction("thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, true, thumbstickAction) ||
+            !createAction("thumbstick_click", XR_ACTION_TYPE_BOOLEAN_INPUT, true, thumbstickClickAction) ||
+            !createAction("b_click", XR_ACTION_TYPE_BOOLEAN_INPUT, false, bClickAction) ||
+            !createAction("y_click", XR_ACTION_TYPE_BOOLEAN_INPUT, false, yClickAction) ||
+            !createAction("a_click", XR_ACTION_TYPE_BOOLEAN_INPUT, false, aClickAction)) {
+            return false;
+        }
 
-        XrPath profilePath;
-        xrStringToPath(xrInstance, "/interaction_profiles/oculus/touch_controller", &profilePath);
+        XrPath profilePath = XR_NULL_PATH;
+        if (XR_FAILED(xrStringToPath(xrInstance, "/interaction_profiles/oculus/touch_controller", &profilePath))) {
+            return false;
+        }
 
         auto bind = [&](XrAction act, const char* pathStr) {
-            XrPath p;
+            XrPath p = XR_NULL_PATH;
             xrStringToPath(xrInstance, pathStr, &p);
             return XrActionSuggestedBinding{act, p};
         };
@@ -637,20 +753,23 @@ private:
         suggested.interactionProfile = profilePath;
         suggested.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
         suggested.suggestedBindings = bindings.data();
-        xrSuggestInteractionProfileBindings(xrInstance, &suggested);
+        if (XR_FAILED(xrSuggestInteractionProfileBindings(xrInstance, &suggested))) {
+            LOGW("xrSuggestInteractionProfileBindings failed");
+        }
 
         XrSessionActionSetsAttachInfo attachInfo{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         attachInfo.countActionSets = 1;
         attachInfo.actionSets = &actionSet;
-        xrAttachSessionActionSets(xrSession, &attachInfo);
+        if (XR_FAILED(xrAttachSessionActionSets(xrSession, &attachInfo))) return false;
 
         for (int i = 0; i < 2; ++i) {
             XrActionSpaceCreateInfo spaceInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
             spaceInfo.action = aimPoseAction;
             spaceInfo.subactionPath = handPaths[i];
             spaceInfo.poseInActionSpace = {{0, 0, 0, 1}, {0, 0, 0}};
-            xrCreateActionSpace(xrSession, &spaceInfo, &aimSpaces[i]);
+            if (XR_FAILED(xrCreateActionSpace(xrSession, &spaceInfo, &aimSpaces[i]))) return false;
         }
+        return true;
     }
 
     void PollEvents() {
@@ -723,6 +842,19 @@ private:
         cUp = xrmath::Normalize(xrmath::Vec3{0.0f, std::cos(tiltRad), 0.0f} + screenForward * std::sin(tiltRad));
     }
 
+    void ReleaseStuckTrigger(JNIEnv* env, int handIdx) {
+        if (!handStates[handIdx].triggerDown) return;
+        const int relTarget = handStates[handIdx].activeTarget;
+        const float relX = handStates[handIdx].lastNormX;
+        const float relY = handStates[handIdx].lastNormY;
+        handStates[handIdx].triggerDown = false;
+        handStates[handIdx].activeTarget = -1;
+        if (relTarget >= 0) {
+            env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, relTarget, 2, relX, relY);
+            ClearJniException(env);
+        }
+    }
+
     void ProcessInput(JNIEnv* env, XrTime displayTime, float screenWidth) {
         XrActiveActionSet activeSet{actionSet, XR_NULL_PATH};
         XrActionsSyncInfo syncInfo{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -786,9 +918,12 @@ private:
             }
 
             XrSpaceLocation aimLoc{XR_TYPE_SPACE_LOCATION};
-            if (XR_FAILED(xrLocateSpace(aimSpaces[i], appSpace, displayTime, &aimLoc))) continue;
-            if (!(aimLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) ||
-                !(aimLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) continue;
+            if (XR_FAILED(xrLocateSpace(aimSpaces[i], appSpace, displayTime, &aimLoc)) ||
+                !(aimLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) ||
+                !(aimLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+                ReleaseStuckTrigger(env, i);
+                continue;
+            }
 
             xrmath::Vec3 rayOrigin{aimLoc.pose.position.x, aimLoc.pose.position.y, aimLoc.pose.position.z};
             xrmath::Vec3 rayDir = xrmath::Normalize(xrmath::RotateByQuat(aimLoc.pose.orientation, {0.0f, 0.0f, -1.0f}));
@@ -894,8 +1029,8 @@ private:
         }
 
         // Update blob offset on timer (AmblyoBye RunBlobChangeTimer)
+        const auto now = std::chrono::steady_clock::now();
         if (!paused.load()) {
-            auto now = std::chrono::steady_clock::now();
             float elapsedSec = std::chrono::duration<float>(now - lastBlobShift).count();
             if (elapsedSec >= curTherapy.blobTimerSec) {
                 lastBlobShift = now;
@@ -903,6 +1038,8 @@ private:
                 blobOffsetX = dist(rng);
                 blobOffsetY = dist(rng);
             }
+        } else {
+            lastBlobShift = now;
         }
 
         std::vector<XrCompositionLayerBaseHeader*> layers;
@@ -954,7 +1091,8 @@ private:
                 for (uint32_t eye = 0; eye < viewCount; ++eye) {
                     uint32_t imgIdx = 0;
                     XrSwapchainImageAcquireInfo acqInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-                    if (XR_FAILED(xrAcquireSwapchainImage(swapchains[eye].handle, &acqInfo, &imgIdx))) {
+                    if (XR_FAILED(xrAcquireSwapchainImage(swapchains[eye].handle, &acqInfo, &imgIdx)) ||
+                        imgIdx >= swapchains[eye].images.size()) {
                         allEyesRendered = false;
                         break;
                     }
@@ -1167,7 +1305,13 @@ private:
             return;
         }
 
-        InitGLResources(env);
+        if (!InitGLResources(env)) {
+            LOGE("InitGLResources failed");
+            Cleanup();
+            running.store(false);
+            vm->DetachCurrentThread();
+            return;
+        }
 
         while (running.load()) {
             PollEvents();
@@ -1223,12 +1367,12 @@ Java_com_amblyobye_browser_NativeBridge_nativeUpdateTherapyParams(
 ) {
     std::lock_guard<std::mutex> lk(gEngine.therapyMutex);
     gEngine.therapy.enabled = (enabled == JNI_TRUE);
-    gEngine.therapy.eyeBias = eyeBias;
-    gEngine.therapy.blobScale = blobScale;
-    gEngine.therapy.blobGray = blobGray / 255.0f;
-    gEngine.therapy.blobTimerSec = blobTimerSec;
-    gEngine.therapy.blobSoftness = blobSoftness;
-    gEngine.therapy.screenWidthMeters = screenWidthMeters;
+    gEngine.therapy.eyeBias = SanitizeFloat(eyeBias, 0.0f, 1.0f, 0.50f);
+    gEngine.therapy.blobScale = SanitizeFloat(blobScale, 0.5f, 6.0f, 2.0f);
+    gEngine.therapy.blobGray = SanitizeFloat(blobGray, 0.0f, 255.0f, 70.0f) / 255.0f;
+    gEngine.therapy.blobTimerSec = SanitizeFloat(blobTimerSec, 1.0f, 30.0f, 5.0f);
+    gEngine.therapy.blobSoftness = SanitizeFloat(blobSoftness, 0.0f, 0.15f, 0.03f);
+    gEngine.therapy.screenWidthMeters = SanitizeFloat(screenWidthMeters, 1.5f, 4.0f, 2.6f);
 }
 
 JNIEXPORT void JNICALL

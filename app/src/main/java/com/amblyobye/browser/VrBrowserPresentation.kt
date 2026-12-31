@@ -10,6 +10,7 @@ import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
@@ -50,6 +51,11 @@ class VrBrowserPresentation(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+
+        private fun isAllowedScheme(url: String): Boolean {
+            return url.startsWith("https://", ignoreCase = true) ||
+                url.startsWith("http://", ignoreCase = true)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -76,6 +82,9 @@ class VrBrowserPresentation(
             loadWithOverviewMode = true
             builtInZoomControls = false
             displayZoomControls = false
+            allowFileAccess = false
+            allowContentAccess = false
+            safeBrowsingEnabled = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
         }
@@ -85,31 +94,30 @@ class VrBrowserPresentation(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                val url = request?.url?.toString() ?: return false
-                if (url.startsWith("http://") || url.startsWith("https://")) {
-                    return false
-                }
-                // Block intent:// or custom schemes so links stay inside the VR browser
-                return true
+                val url = request?.url?.toString() ?: return true
+                return !isAllowedScheme(url)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (isDestroyed) return
                 progressBar.visibility = View.VISIBLE
-                if (!url.isNullOrBlank()) {
+                if (!url.isNullOrBlank() && isAllowedScheme(url)) {
                     onUrlChanged(url)
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (isDestroyed) return
                 progressBar.visibility = View.GONE
-                if (!url.isNullOrBlank()) {
+                if (!url.isNullOrBlank() && isAllowedScheme(url)) {
                     onUrlChanged(url)
                 }
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                if (!url.isNullOrBlank()) {
+                if (isDestroyed) return
+                if (!url.isNullOrBlank() && isAllowedScheme(url)) {
                     onUrlChanged(url)
                 }
             }
@@ -134,7 +142,7 @@ class VrBrowserPresentation(
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (customView != null) {
+                if (isDestroyed || view == null || customView != null) {
                     callback?.onCustomViewHidden()
                     return
                 }
@@ -161,20 +169,26 @@ class VrBrowserPresentation(
             }
         }
 
-        webView.loadUrl(initialUrl)
+        webView.loadUrl(TherapySettings.sanitizeUrl(initialUrl))
     }
 
     fun getCurrentUrl(): String {
-        if (isDestroyed || !::webView.isInitialized) return initialUrl
-        return webView.url ?: initialUrl
+        if (isDestroyed || !::webView.isInitialized) return TherapySettings.sanitizeUrl(initialUrl)
+        return webView.url ?: TherapySettings.sanitizeUrl(initialUrl)
     }
 
     fun loadUrlOrSearch(raw: String) {
         if (isDestroyed || !::webView.isInitialized) return
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
+        val lower = trimmed.lowercase()
+        val hasDangerousScheme = lower.startsWith("javascript:") ||
+            lower.startsWith("file:") ||
+            lower.startsWith("content:") ||
+            lower.startsWith("data:")
         val url = when {
-            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            hasDangerousScheme -> "https://www.youtube.com/results?search_query=${android.net.Uri.encode(trimmed)}"
+            isAllowedScheme(trimmed) -> trimmed
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
             else -> "https://www.youtube.com/results?search_query=${android.net.Uri.encode(trimmed)}"
         }
@@ -218,7 +232,7 @@ class VrBrowserPresentation(
     }
 
     fun injectPointer(action: Int, normX: Float, normY: Float) {
-        if (isDestroyed) return
+        if (isDestroyed || !normX.isFinite() || !normY.isFinite()) return
         val clampedX = normX.coerceIn(0f, 1f)
         val clampedY = normY.coerceIn(0f, 1f)
         val x = clampedX * displayWidth
@@ -368,6 +382,7 @@ class VrBrowserPresentation(
     }
 
     fun backspaceInWeb() {
+        if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
                 var el = document.activeElement;
@@ -406,6 +421,7 @@ class VrBrowserPresentation(
     }
 
     fun clearWebInput() {
+        if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
                 var el = document.activeElement;
@@ -483,6 +499,7 @@ class VrBrowserPresentation(
 
     fun injectScroll(deltaX: Float, deltaY: Float) {
         if (isDestroyed || customView != null || !::webView.isInitialized) return
+        if (!deltaX.isFinite() || !deltaY.isFinite()) return
         val now = SystemClock.uptimeMillis()
         val props = arrayOf(
             MotionEvent.PointerProperties().apply {
@@ -519,12 +536,20 @@ class VrBrowserPresentation(
     }
 
     fun destroyWebView() {
+        if (isDestroyed) return
         isDestroyed = true
         if (::webView.isInitialized) {
             pendingFocusCheck?.let { webView.removeCallbacks(it) }
             pendingFocusCheck = null
+            customView?.let { fullscreenContainer.removeView(it) }
+            customView = null
+            customViewCallback?.onCustomViewHidden()
+            customViewCallback = null
             webView.stopLoading()
+            webView.webChromeClient = null
+            webView.webViewClient = WebViewClient()
             webView.onPause()
+            (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
         }
     }
