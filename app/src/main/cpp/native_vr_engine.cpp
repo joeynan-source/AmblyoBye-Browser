@@ -55,6 +55,9 @@ struct HandPointerState {
     int activeTarget = -1; // 0 = browser, 1 = control
     float lastNormX = 0.5f;
     float lastNormY = 0.5f;
+    int lastHoverTarget = -1;
+    float lastHoverX = -1.0f;
+    float lastHoverY = -1.0f;
     bool prevTogglePressed = false;
     bool prevRecenterPressed = false;
 };
@@ -130,15 +133,19 @@ public:
     jmethodID midOnPointerEvent = nullptr;
     jmethodID midOnScrollEvent = nullptr;
     jmethodID midOnControlPanelToggled = nullptr;
+    jmethodID midOnSessionEnded = nullptr;
 
     std::atomic<bool> running{false};
     std::atomic<bool> paused{false};
+    std::atomic<bool> exitRequestedByRuntime{false};
     std::atomic<bool> controlPanelVisible{true};
     std::atomic<bool> recenterRequested{true};
     std::thread renderThread;
 
     std::mutex therapyMutex;
     TherapyState therapy;
+
+    std::mutex sessionMutex;
 
     std::mutex texMatrixMutex;
     float browserTexMatrix[16];
@@ -255,11 +262,13 @@ public:
         midOnPointerEvent = env->GetMethodID(cls, "onPointerEvent", "(IIFF)V");
         midOnScrollEvent = env->GetMethodID(cls, "onScrollEvent", "(IFF)V");
         midOnControlPanelToggled = env->GetMethodID(cls, "onControlPanelToggled", "(Z)V");
+        midOnSessionEnded = env->GetMethodID(cls, "onNativeSessionEnded", "()V");
         env->DeleteLocalRef(cls);
 
         if (env->ExceptionCheck() ||
             !midOnTexturesCreated || !midUpdateSurfaceTextures ||
-            !midOnPointerEvent || !midOnScrollEvent || !midOnControlPanelToggled) {
+            !midOnPointerEvent || !midOnScrollEvent ||
+            !midOnControlPanelToggled || !midOnSessionEnded) {
             ClearJniException(env);
             LOGE("Failed to resolve required MainActivity JNI callbacks");
             env->DeleteGlobalRef(activityGlobalRef);
@@ -273,6 +282,7 @@ public:
             SetDefaultFlipMatrix(controlTexMatrix);
         }
         recenterRequested.store(true);
+        exitRequestedByRuntime.store(false);
         hasInitialPlacement = false;
         handStates[0] = {};
         handStates[1] = {};
@@ -288,6 +298,12 @@ public:
         {
             std::lock_guard<std::mutex> lock(lifecycleMutex);
             running.store(false);
+            {
+                std::lock_guard<std::mutex> slk(sessionMutex);
+                if (xrSession != XR_NULL_HANDLE && sessionRunning) {
+                    xrRequestExitSession(xrSession);
+                }
+            }
             if (renderThread.joinable()) {
                 threadToJoin = std::move(renderThread);
             }
@@ -789,6 +805,7 @@ private:
                     xrEndSession(xrSession);
                 } else if (sessionState == XR_SESSION_STATE_EXITING ||
                            sessionState == XR_SESSION_STATE_LOSS_PENDING) {
+                    exitRequestedByRuntime.store(true);
                     running.store(false);
                 }
             }
@@ -990,8 +1007,16 @@ private:
                 env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, relTarget, 2, relX, relY);
                 ClearJniException(env);
             } else if (bestHit.hit && target >= 0 && !otherDraggingSameTarget) {
-                env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, target, 3, bestHit.normX, bestHit.normY);
-                ClearJniException(env);
+                const bool moved = (target != handStates[i].lastHoverTarget) ||
+                    (std::fabs(bestHit.normX - handStates[i].lastHoverX) > 0.002f) ||
+                    (std::fabs(bestHit.normY - handStates[i].lastHoverY) > 0.002f);
+                if (moved) {
+                    handStates[i].lastHoverTarget = target;
+                    handStates[i].lastHoverX = bestHit.normX;
+                    handStates[i].lastHoverY = bestHit.normY;
+                    env->CallVoidMethod(activityGlobalRef, midOnPointerEvent, target, 3, bestHit.normX, bestHit.normY);
+                    ClearJniException(env);
+                }
             }
 
             // Thumbstick scrolling when pointing at Browser screen
@@ -1100,8 +1125,8 @@ private:
                     }
 
                     XrSwapchainImageWaitInfo waitImg{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-                    waitImg.timeout = XR_INFINITE_DURATION;
-                    if (XR_FAILED(xrWaitSwapchainImage(swapchains[eye].handle, &waitImg))) {
+                    waitImg.timeout = 100000000LL; // 100ms finite timeout prevents shutdown deadlock
+                    if (xrWaitSwapchainImage(swapchains[eye].handle, &waitImg) != XR_SUCCESS) {
                         XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                         xrReleaseSwapchainImage(swapchains[eye].handle, &relInfo);
                         allEyesRendered = false;
@@ -1195,6 +1220,8 @@ private:
                     }
 
                     glBindVertexArray(0);
+                    const GLenum depthAttachment = GL_DEPTH_ATTACHMENT;
+                    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depthAttachment);
                     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
                     XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -1269,11 +1296,14 @@ private:
 
         if (appSpace != XR_NULL_HANDLE) { xrDestroySpace(appSpace); appSpace = XR_NULL_HANDLE; }
         if (viewSpace != XR_NULL_HANDLE) { xrDestroySpace(viewSpace); viewSpace = XR_NULL_HANDLE; }
-        if (xrSession != XR_NULL_HANDLE) { xrDestroySession(xrSession); xrSession = XR_NULL_HANDLE; }
+        {
+            std::lock_guard<std::mutex> slk(sessionMutex);
+            sessionRunning = false;
+            if (xrSession != XR_NULL_HANDLE) { xrDestroySession(xrSession); xrSession = XR_NULL_HANDLE; }
+        }
         if (xrInstance != XR_NULL_HANDLE) { xrDestroyInstance(xrInstance); xrInstance = XR_NULL_HANDLE; }
         xrSystemId = XR_NULL_SYSTEM_ID;
         sessionState = XR_SESSION_STATE_UNKNOWN;
-        sessionRunning = false;
         isSrgbSwapchain = false;
         hasInitialPlacement = false;
         browserCursor = {-1.0f, -1.0f};
@@ -1332,6 +1362,10 @@ private:
 
         Cleanup();
         running.store(false);
+        if (exitRequestedByRuntime.load() && activityGlobalRef && midOnSessionEnded) {
+            env->CallVoidMethod(activityGlobalRef, midOnSessionEnded);
+            ClearJniException(env);
+        }
         vm->DetachCurrentThread();
     }
 };

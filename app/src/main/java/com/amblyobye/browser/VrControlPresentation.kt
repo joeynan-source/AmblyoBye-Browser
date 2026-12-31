@@ -49,6 +49,7 @@ class VrControlPresentation(
         const val HEIGHT = 640
         private const val CANDIDATES_PER_PAGE = 9
         private const val MAX_INPUT_LENGTH = 2048
+        private const val VR_KEYBOARD_TAP_SLOP_PX = 44f
     }
 
     private lateinit var tvUrlInput: TextView
@@ -80,6 +81,8 @@ class VrControlPresentation(
     private var shiftEnabled = false
     private var keyboardVisible = false
     private var pointerDownTime = 0L
+    private var pointerDownX = 0f
+    private var pointerDownY = 0f
 
     private var tvKeyboardModeBanner: TextView? = null
     private var candidateRow: LinearLayout? = null
@@ -343,7 +346,7 @@ class VrControlPresentation(
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                48
+                56
             ).apply { setMargins(2, 0, 2, 4) }
         }
         candidateRow = candBar
@@ -876,18 +879,31 @@ class VrControlPresentation(
 
     fun injectPointer(action: Int, normX: Float, normY: Float) {
         if (!normX.isFinite() || !normY.isFinite()) return
-        val x = (normX.coerceIn(0f, 1f)) * WIDTH
-        val y = (normY.coerceIn(0f, 1f)) * HEIGHT
+        var x = (normX.coerceIn(0f, 1f)) * WIDTH
+        var y = (normY.coerceIn(0f, 1f)) * HEIGHT
         val now = SystemClock.uptimeMillis()
 
         val androidAction = when (action) {
             0 -> {
                 pointerDownTime = now
+                pointerDownX = x
+                pointerDownY = y
                 MotionEvent.ACTION_DOWN
             }
             1 -> MotionEvent.ACTION_MOVE
             2 -> MotionEvent.ACTION_UP
             else -> MotionEvent.ACTION_HOVER_MOVE
+        }
+
+        // Stabilize VR trigger pull/release jitter on keyboard & candidate buttons so slight
+        // controller tremor does not drift outside a button and cancel the click.
+        if (keyboardVisible && (androidAction == MotionEvent.ACTION_MOVE || androidAction == MotionEvent.ACTION_UP)) {
+            val dx = x - pointerDownX
+            val dy = y - pointerDownY
+            if (dx * dx + dy * dy <= VR_KEYBOARD_TAP_SLOP_PX * VR_KEYBOARD_TAP_SLOP_PX) {
+                x = pointerDownX
+                y = pointerDownY
+            }
         }
 
         val event = MotionEvent.obtain(

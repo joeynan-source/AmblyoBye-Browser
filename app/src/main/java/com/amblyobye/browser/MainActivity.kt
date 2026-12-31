@@ -161,6 +161,17 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         Log.i(TAG, "Control panel visibility: $visible")
     }
 
+    // Called from native OpenXR render thread when Quest requests session exit
+    @Suppress("unused")
+    fun onNativeSessionEnded() {
+        Log.i(TAG, "OpenXR session ended by runtime; finishing Activity")
+        mainHandler.post {
+            if (!isFinishing && !isDestroyed) {
+                finishAndRemoveTask()
+            }
+        }
+    }
+
     private fun setupVirtualDisplays(browserTexId: Int, controlTexId: Int) {
         teardownVirtualDisplays()
         setupBrowserVirtualDisplay(browserTexId, settings.lastUrl)

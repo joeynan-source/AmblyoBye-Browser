@@ -59,6 +59,19 @@ class VrBrowserPresentation(
             }
         """
 
+        private const val JS_RESOLVE_EDITABLE_ELEMENT = """
+            var el = document.activeElement;
+            while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+                el = el.shadowRoot.activeElement;
+            }
+            if (!el || el === document.body || el === document.documentElement) {
+                if (window.__abLastFocusedEl && window.__abLastFocusedEl.isConnected) {
+                    el = window.__abLastFocusedEl;
+                    try { el.focus(); } catch(e) {}
+                }
+            }
+        """
+
         private fun isAllowedScheme(url: String): Boolean {
             return url.startsWith("https://", ignoreCase = true) ||
                 url.startsWith("http://", ignoreCase = true)
@@ -358,7 +371,7 @@ class VrBrowserPresentation(
         val escaped = org.json.JSONObject.quote(text)
         val js = """
             (function(ch) {
-                $JS_FIND_ACTIVE_ELEMENT
+                $JS_RESOLVE_EDITABLE_ELEMENT
                 if (!el) return;
                 var tag = (el.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -389,7 +402,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
-                $JS_FIND_ACTIVE_ELEMENT
+                $JS_RESOLVE_EDITABLE_ELEMENT
                 if (!el) return;
                 var tag = (el.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -425,7 +438,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
-                $JS_FIND_ACTIVE_ELEMENT
+                $JS_RESOLVE_EDITABLE_ELEMENT
                 if (!el) return;
                 var tag = (el.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -447,13 +460,7 @@ class VrBrowserPresentation(
         if (isDestroyed || !::webView.isInitialized) return
         val js = """
             (function() {
-                $JS_FIND_ACTIVE_ELEMENT
-                if (!el || el === document.body || el === document.documentElement) {
-                    if (window.__abLastFocusedEl && window.__abLastFocusedEl.isConnected) {
-                        el = window.__abLastFocusedEl;
-                        try { el.focus(); } catch(e) {}
-                    }
-                }
+                $JS_RESOLVE_EDITABLE_ELEMENT
                 if (!el) return;
                 var startHref = location.href;
                 var makeEvt = function(type) {

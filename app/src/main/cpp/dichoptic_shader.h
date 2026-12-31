@@ -135,7 +135,13 @@ void main() {
         videoColor = srgbToLinear(videoColor);
     }
 
-    fragColor = vec4(videoColor, 1.0);
+    // Analytical 1.5px edge anti-aliasing to eliminate quad border shimmering/jitter in VR
+    vec2 edgeDist = min(vUv, 1.0 - vUv);
+    vec2 edgeFw = max(fwidth(vUv), vec2(1e-4));
+    vec2 edgeFade = smoothstep(vec2(0.0), edgeFw * 1.5, edgeDist);
+    float edgeAlpha = edgeFade.x * edgeFade.y;
+
+    fragColor = vec4(videoColor, edgeAlpha);
 }
 )";
 
@@ -186,6 +192,12 @@ void main() {
     if (uOutputSrgb > 0.5) {
         col.rgb = srgbToLinear(col.rgb);
     }
+
+    // Analytical 1.5px edge anti-aliasing for crisp, jitter-free panel borders
+    vec2 edgeDist = min(vUv, 1.0 - vUv);
+    vec2 edgeFw = max(fwidth(vUv), vec2(1e-4));
+    vec2 edgeFade = smoothstep(vec2(0.0), edgeFw * 1.5, edgeDist);
+    col.a *= edgeFade.x * edgeFade.y;
 
     fragColor = col;
 }
