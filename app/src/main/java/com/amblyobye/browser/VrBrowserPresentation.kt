@@ -28,7 +28,6 @@ class VrBrowserPresentation(
     private val displayWidth: Int,
     private val displayHeight: Int,
     private val initialUrl: String,
-    private var desktopMode: Boolean,
     private val onUrlChanged: (String) -> Unit,
     private val onEditableFieldFocused: (String) -> Unit
 ) : Presentation(context, display) {
@@ -41,16 +40,21 @@ class VrBrowserPresentation(
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var pointerDownTime: Long = 0L
+    private var pointerDownX: Float = 0f
+    private var pointerDownY: Float = 0f
     private var lastPointerX: Float = displayWidth * 0.5f
     private var lastPointerY: Float = displayHeight * 0.5f
     private var isDestroyed: Boolean = false
     private var pendingFocusCheck: Runnable? = null
 
     companion object {
+        private const val VR_WEB_TAP_SLOP_PX = 56f
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-        private const val MOBILE_UA =
-            "Mozilla/5.0 (Linux; Android 14; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+        // Desktop Firefox UA suppresses Chromium WebView's Sec-CH-UA "Android WebView" hint
+        // so accounts.google.com allows sign-in reliably.
+        private const val GOOGLE_AUTH_UA =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
         private const val JS_FIND_ACTIVE_ELEMENT = """
             var el = document.activeElement;
@@ -76,6 +80,19 @@ class VrBrowserPresentation(
             return url.startsWith("https://", ignoreCase = true) ||
                 url.startsWith("http://", ignoreCase = true)
         }
+
+        private fun isGoogleAuthUrl(uri: android.net.Uri?): Boolean {
+            val host = uri?.host?.lowercase() ?: return false
+            if (host == "accounts.google.com" ||
+                host == "accounts.youtube.com" ||
+                host.endsWith(".accounts.google.com")
+            ) {
+                return true
+            }
+            val path = uri.path?.lowercase().orEmpty()
+            return (host == "youtube.com" || host.endsWith(".youtube.com")) &&
+                path.startsWith("/signin")
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -100,13 +117,14 @@ class VrBrowserPresentation(
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
+            textZoom = 115
             builtInZoomControls = false
             displayZoomControls = false
             allowFileAccess = false
             allowContentAccess = false
             safeBrowsingEnabled = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
+            userAgentString = DESKTOP_UA
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -115,7 +133,26 @@ class VrBrowserPresentation(
                 request: WebResourceRequest?
             ): Boolean {
                 val url = request?.url?.toString() ?: return true
-                return !isAllowedScheme(url)
+                if (!isAllowedScheme(url)) return true
+
+                if (request.isForMainFrame) {
+                    val targetUri = request.url
+                    val currentUri = runCatching { android.net.Uri.parse(webView.url ?: "") }.getOrNull()
+                    val targetIsAuth = isGoogleAuthUrl(targetUri)
+                    val currentIsAuth = isGoogleAuthUrl(currentUri)
+
+                    if (targetIsAuth && !currentIsAuth && webView.settings.userAgentString != GOOGLE_AUTH_UA) {
+                        webView.settings.userAgentString = GOOGLE_AUTH_UA
+                        view?.loadUrl(url)
+                        return true
+                    }
+                    if (!targetIsAuth && currentIsAuth && webView.settings.userAgentString != DESKTOP_UA) {
+                        webView.settings.userAgentString = DESKTOP_UA
+                        view?.loadUrl(url)
+                        return true
+                    }
+                }
+                return false
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -163,12 +200,20 @@ class VrBrowserPresentation(
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (isDestroyed || view == null || customView != null) {
+                if (isDestroyed || view == null) {
                     callback?.onCustomViewHidden()
                     return
                 }
+                if (customView != null) {
+                    // Clean up any stale custom view instead of rejecting the new fullscreen request
+                    customView?.let { fullscreenContainer.removeView(it) }
+                    customViewCallback?.onCustomViewHidden()
+                    customView = null
+                    customViewCallback = null
+                }
                 customView = view
                 customViewCallback = callback
+                fullscreenContainer.removeAllViews()
                 fullscreenContainer.addView(
                     view,
                     FrameLayout.LayoutParams(
@@ -177,16 +222,14 @@ class VrBrowserPresentation(
                     )
                 )
                 fullscreenContainer.visibility = View.VISIBLE
-                webView.visibility = View.INVISIBLE
+                fullscreenContainer.bringToFront()
+                fullscreenContainer.requestLayout()
             }
 
             override fun onHideCustomView() {
                 customView?.let { fullscreenContainer.removeView(it) }
                 customView = null
                 fullscreenContainer.visibility = View.GONE
-                if (!isDestroyed) {
-                    webView.visibility = View.VISIBLE
-                }
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
             }
@@ -218,13 +261,6 @@ class VrBrowserPresentation(
         webView.loadUrl(url)
     }
 
-    fun setDesktopMode(enabled: Boolean) {
-        if (isDestroyed || !::webView.isInitialized) return
-        desktopMode = enabled
-        webView.settings.userAgentString = if (enabled) DESKTOP_UA else MOBILE_UA
-        webView.reload()
-    }
-
     fun goBack() {
         if (isDestroyed || !::webView.isInitialized) return
         if (customView != null) {
@@ -244,6 +280,97 @@ class VrBrowserPresentation(
         webView.reload()
     }
 
+    private fun dispatchSyntheticTap(normX: Float, normY: Float) {
+        if (isDestroyed) return
+        val x = normX.coerceIn(0f, 1f) * displayWidth
+        val y = normY.coerceIn(0f, 1f) * displayHeight
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        down.source = InputDevice.SOURCE_TOUCHSCREEN
+        val up = MotionEvent.obtain(downTime, downTime + 20L, MotionEvent.ACTION_UP, x, y, 0)
+        up.source = InputDevice.SOURCE_TOUCHSCREEN
+        window?.decorView?.dispatchTouchEvent(down)
+        window?.decorView?.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+    }
+
+    fun toggleVideoFullscreen() {
+        if (isDestroyed || !::webView.isInitialized) return
+        if (customView != null) {
+            webView.webChromeClient?.onHideCustomView()
+            return
+        }
+        webView.requestFocus()
+        // Element.requestFullscreen() requires a real trusted user gesture inside WebView.
+        // Locate the player's fullscreen button (or video center), dispatch a real MotionEvent tap
+        // to grant Chromium user activation, then verify/trigger fullscreen if needed.
+        val locateJs = """
+            (function() {
+                if (document.fullscreenElement || document.webkitFullscreenElement) {
+                    if (document.exitFullscreen) document.exitFullscreen();
+                    else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+                    return "EXITED";
+                }
+                var w = window.innerWidth || 1;
+                var h = window.innerHeight || 1;
+                var btn = document.querySelector(
+                    '.ytp-fullscreen-button, .bpx-player-ctrl-full, .vjs-fullscreen-control, button[aria-label*="全螢幕"], button[aria-label*="Full screen"], button[title*="全螢幕"], button[title*="Full screen"]'
+                );
+                if (btn) {
+                    var r = btn.getBoundingClientRect();
+                    if (r && r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < w && r.top < h) {
+                        return ((r.left + r.width * 0.5) / w) + "," + ((r.top + r.height * 0.5) / h) + ",BTN";
+                    }
+                }
+                var video = document.querySelector('video');
+                if (video) {
+                    var vr = video.getBoundingClientRect();
+                    if (vr && vr.width > 0 && vr.height > 0) {
+                        return ((vr.left + vr.width * 0.5) / w) + "," + ((vr.top + vr.height * 0.5) / h) + ",VID";
+                    }
+                }
+                return "NONE";
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(locateJs) { raw ->
+            if (isDestroyed || !::webView.isInitialized || customView != null) return@evaluateJavascript
+            val cleaned = raw?.trim('"').orEmpty()
+            if (cleaned == "EXITED" || cleaned == "NONE" || cleaned.isEmpty()) return@evaluateJavascript
+            val parts = cleaned.split(",")
+            val nx = parts.getOrNull(0)?.toFloatOrNull() ?: return@evaluateJavascript
+            val ny = parts.getOrNull(1)?.toFloatOrNull() ?: return@evaluateJavascript
+            if (!nx.isFinite() || !ny.isFinite()) return@evaluateJavascript
+
+            // Real trusted touch grants Chromium user activation AND clicks the fullscreen button directly
+            dispatchSyntheticTap(nx, ny)
+
+            // Fallback: if the tap only woke hidden controls or hit video center, trigger requestFullscreen
+            // now that Chromium has an active trusted user gesture.
+            webView.postDelayed({
+                if (isDestroyed || !::webView.isInitialized || customView != null) return@postDelayed
+                val fallbackJs = """
+                    (function() {
+                        if (document.fullscreenElement || document.webkitFullscreenElement) return;
+                        var btn = document.querySelector(
+                            '.ytp-fullscreen-button, .bpx-player-ctrl-full, .vjs-fullscreen-control, button[aria-label*="全螢幕"], button[aria-label*="Full screen"]'
+                        );
+                        if (btn) { btn.click(); return; }
+                        var video = document.querySelector('video');
+                        if (video) {
+                            var target = video.closest('#movie_player, .html5-video-player, .bpx-player-video-area') || video;
+                            if (target.requestFullscreen) target.requestFullscreen();
+                            else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
+                            else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+                        }
+                    })();
+                """.trimIndent()
+                webView.evaluateJavascript(fallbackJs, null)
+            }, 90L)
+        }
+    }
+
     fun pauseWebView() {
         if (isDestroyed || !::webView.isInitialized) return
         webView.onPause()
@@ -258,21 +385,38 @@ class VrBrowserPresentation(
         if (isDestroyed || !normX.isFinite() || !normY.isFinite()) return
         val clampedX = normX.coerceIn(0f, 1f)
         val clampedY = normY.coerceIn(0f, 1f)
-        val x = clampedX * displayWidth
-        val y = clampedY * displayHeight
-        lastPointerX = x
-        lastPointerY = y
+        var x = clampedX * displayWidth
+        var y = clampedY * displayHeight
         val now = SystemClock.uptimeMillis()
 
         val androidAction = when (action) {
             0 -> {
                 pointerDownTime = now
+                pointerDownX = x
+                pointerDownY = y
+                if (::webView.isInitialized && customView == null && !webView.hasFocus()) {
+                    webView.requestFocus()
+                }
                 MotionEvent.ACTION_DOWN
             }
             1 -> MotionEvent.ACTION_MOVE
             2 -> MotionEvent.ACTION_UP
             else -> MotionEvent.ACTION_HOVER_MOVE
         }
+
+        // Stabilize small VR trigger jitter so clicks on small player buttons (e.g. YouTube fullscreen)
+        // are not cancelled as micro-drags, while intentional drags still move freely.
+        if (androidAction == MotionEvent.ACTION_MOVE || androidAction == MotionEvent.ACTION_UP) {
+            val dx = x - pointerDownX
+            val dy = y - pointerDownY
+            if (dx * dx + dy * dy <= VR_WEB_TAP_SLOP_PX * VR_WEB_TAP_SLOP_PX) {
+                x = pointerDownX
+                y = pointerDownY
+            }
+        }
+
+        lastPointerX = x
+        lastPointerY = y
 
         val event = MotionEvent.obtain(
             if (androidAction == MotionEvent.ACTION_HOVER_MOVE) now else pointerDownTime,

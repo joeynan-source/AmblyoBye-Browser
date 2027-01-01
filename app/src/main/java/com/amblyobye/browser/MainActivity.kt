@@ -193,11 +193,11 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
 
-        // Lock to 4K UHD (3840x2160 @ 320dpi), with silent hardware fallback only if rejected
+        // Lock to 4K UHD (3840x2160 @ 440dpi for comfortable VR text size), with silent fallback
         val candidates = listOf(
-            Triple(3840, 2160, 320),
-            Triple(2560, 1440, 240),
-            Triple(1920, 1080, 200)
+            Triple(3840, 2160, 440),
+            Triple(2560, 1440, 320),
+            Triple(1920, 1080, 240)
         )
 
         for ((width, height, dpi) in candidates) {
@@ -244,7 +244,6 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
                     displayWidth = width,
                     displayHeight = height,
                     initialUrl = initialUrl,
-                    desktopMode = settings.desktopMode,
                     onUrlChanged = { url ->
                         settings.lastUrl = TherapySettings.sanitizeUrl(url)
                         settings.save(this)
@@ -386,16 +385,16 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
         browserPresentation?.reload()
     }
 
-    override fun onToggleDesktopMode(desktop: Boolean) {
-        browserPresentation?.setDesktopMode(desktop)
-    }
-
     override fun onHidePanel() {
         NativeBridge.nativeSetControlPanelVisible(false)
     }
 
     override fun onRecenterScreen() {
         NativeBridge.nativeRecenterScreen()
+    }
+
+    override fun onToggleFullscreen() {
+        browserPresentation?.toggleVideoFullscreen()
     }
 
     override fun onSettingsChanged(settings: TherapySettings) {

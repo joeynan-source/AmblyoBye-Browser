@@ -10,7 +10,6 @@ data class TherapySettings(
     var blobTimerSec: Float = DEFAULT_BLOB_TIMER_SEC,
     var blobSoftness: Float = DEFAULT_BLOB_SOFTNESS,
     var screenWidthMeters: Float = DEFAULT_SCREEN_WIDTH_METERS,
-    var desktopMode: Boolean = DEFAULT_DESKTOP_MODE,
     var lastUrl: String = DEFAULT_URL
 ) {
     fun clampInPlace(): TherapySettings {
@@ -50,7 +49,6 @@ data class TherapySettings(
             .putFloat("blobTimerSec", blobTimerSec)
             .putFloat("blobSoftness", blobSoftness)
             .putFloat("screenWidthMeters", screenWidthMeters)
-            .putBoolean("desktopMode", desktopMode)
             .putString("lastUrl", lastUrl)
             .apply()
     }
@@ -65,7 +63,6 @@ data class TherapySettings(
         const val DEFAULT_BLOB_TIMER_SEC = 5.0f
         const val DEFAULT_BLOB_SOFTNESS = 0.03f
         const val DEFAULT_SCREEN_WIDTH_METERS = 2.6f
-        const val DEFAULT_DESKTOP_MODE = true
         const val DEFAULT_URL = "https://www.youtube.com"
 
         const val MIN_EYE_BIAS = 0.0f
@@ -107,7 +104,6 @@ data class TherapySettings(
                 blobTimerSec = prefs.getFloat("blobTimerSec", DEFAULT_BLOB_TIMER_SEC),
                 blobSoftness = prefs.getFloat("blobSoftness", DEFAULT_BLOB_SOFTNESS),
                 screenWidthMeters = prefs.getFloat("screenWidthMeters", DEFAULT_SCREEN_WIDTH_METERS),
-                desktopMode = prefs.getBoolean("desktopMode", DEFAULT_DESKTOP_MODE),
                 lastUrl = prefs.getString("lastUrl", DEFAULT_URL) ?: DEFAULT_URL
             ).clampInPlace()
         }

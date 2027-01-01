@@ -31,9 +31,9 @@ class VrControlPresentation(
         fun onBack()
         fun onForward()
         fun onReload()
-        fun onToggleDesktopMode(desktop: Boolean)
         fun onHidePanel()
         fun onRecenterScreen()
+        fun onToggleFullscreen()
         fun onSettingsChanged(settings: TherapySettings)
         fun onWebTypeText(text: String)
         fun onWebBackspace()
@@ -54,7 +54,6 @@ class VrControlPresentation(
 
     private lateinit var tvUrlInput: TextView
     private lateinit var tvSessionTime: TextView
-    private lateinit var btnDesktopMode: Button
     private lateinit var btnToggleTherapy: Button
     private lateinit var layoutTherapy: LinearLayout
     private lateinit var layoutKeyboard: LinearLayout
@@ -113,7 +112,6 @@ class VrControlPresentation(
     private fun bindViews() {
         tvUrlInput = findViewById(R.id.tvUrlInput)
         tvSessionTime = findViewById(R.id.tvSessionTime)
-        btnDesktopMode = findViewById(R.id.btnDesktopMode)
         btnToggleTherapy = findViewById(R.id.btnToggleTherapy)
         layoutTherapy = findViewById(R.id.layoutTherapy)
         layoutKeyboard = findViewById(R.id.layoutKeyboard)
@@ -138,6 +136,7 @@ class VrControlPresentation(
         findViewById<Button>(R.id.btnReload).setOnClickListener { listener.onReload() }
         findViewById<Button>(R.id.btnHidePanel).setOnClickListener { listener.onHidePanel() }
         findViewById<Button>(R.id.btnRecenter).setOnClickListener { listener.onRecenterScreen() }
+        findViewById<Button>(R.id.btnFullscreen).setOnClickListener { listener.onToggleFullscreen() }
 
         tvUrlInput.setOnClickListener {
             flushPendingZhuyin()
@@ -175,13 +174,6 @@ class VrControlPresentation(
                 toggleKeyboard(false)
                 listener.onNavigateUrl(urlBuffer.toString())
             }
-        }
-
-        btnDesktopMode.setOnClickListener {
-            settings.desktopMode = !settings.desktopMode
-            btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
-            listener.onToggleDesktopMode(settings.desktopMode)
-            listener.onSettingsChanged(settings)
         }
 
         findViewById<Button>(R.id.btnBookmarkYT).setOnClickListener {
@@ -287,7 +279,6 @@ class VrControlPresentation(
 
     private fun syncUiFromSettings() {
         settings.clampInPlace()
-        btnDesktopMode.text = if (settings.desktopMode) "電腦版" else "行動版"
         btnToggleTherapy.text = if (settings.therapyEnabled) "弱視訓練：開啟中" else "弱視訓練：已暫停"
         btnToggleTherapy.setBackgroundResource(
             if (settings.therapyEnabled) R.drawable.bg_button_accent else R.drawable.bg_button

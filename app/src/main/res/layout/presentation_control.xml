@@ -56,7 +56,7 @@
             android:singleLine="true"
             android:text="https://www.youtube.com"
             android:textColor="#FFE2E8F0"
-            android:textSize="17sp" />
+            android:textSize="19sp" />
 
         <Button
             android:id="@+id/btnKeyboard"
@@ -75,16 +75,6 @@
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_button_accent"
             android:text="前往"
-            android:textColor="#FFFFFFFF"
-            android:textSize="15sp" />
-
-        <Button
-            android:id="@+id/btnDesktopMode"
-            android:layout_width="94dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_button"
-            android:text="電腦版"
             android:textColor="#FFFFFFFF"
             android:textSize="15sp" />
 
@@ -153,6 +143,16 @@
             android:layout_marginStart="14dp"
             android:background="@drawable/bg_button"
             android:text="◎ 螢幕置中"
+            android:textColor="#FFE2E8F0"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnFullscreen"
+            android:layout_width="112dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_button"
+            android:text="⛶ 全螢幕"
             android:textColor="#FFE2E8F0"
             android:textSize="14sp" />
 
@@ -279,7 +279,7 @@
                     android:layout_height="wrap_content"
                     android:text="雙眼權重 (Eye Bias)：0.50（左 50% / 右 50%）"
                     android:textColor="#FFE2E8F0"
-                    android:textSize="15sp" />
+                    android:textSize="17sp" />
 
                 <SeekBar
                     android:id="@+id/seekEyeBias"
@@ -295,7 +295,7 @@
                     android:layout_marginTop="8dp"
                     android:text="斑塊密度 (Blob Scale)：2.0"
                     android:textColor="#FFE2E8F0"
-                    android:textSize="15sp" />
+                    android:textSize="17sp" />
 
                 <SeekBar
                     android:id="@+id/seekBlobScale"
@@ -311,7 +311,7 @@
                     android:layout_marginTop="8dp"
                     android:text="遮罩灰階色 (Blob Gray)：70"
                     android:textColor="#FFE2E8F0"
-                    android:textSize="15sp" />
+                    android:textSize="17sp" />
 
                 <SeekBar
                     android:id="@+id/seekBlobGray"
@@ -335,7 +335,7 @@
                     android:layout_height="wrap_content"
                     android:text="斑塊變換間隔 (Blob Timer)：5.0 秒"
                     android:textColor="#FFE2E8F0"
-                    android:textSize="15sp" />
+                    android:textSize="17sp" />
 
                 <SeekBar
                     android:id="@+id/seekBlobTimer"
@@ -351,7 +351,7 @@
                     android:layout_marginTop="8dp"
                     android:text="斑塊邊緣柔化 (Soft Edge)：0.03"
                     android:textColor="#FFE2E8F0"
-                    android:textSize="15sp" />
+                    android:textSize="17sp" />
 
                 <SeekBar
                     android:id="@+id/seekBlobSoftness"
@@ -367,7 +367,7 @@
                     android:layout_marginTop="8dp"
                     android:text="劇院螢幕寬度 (Screen Size)：2.6 m"
                     android:textColor="#FFE2E8F0"
-                    android:textSize="15sp" />
+                    android:textSize="17sp" />
 
                 <SeekBar
                     android:id="@+id/seekScreenSize"

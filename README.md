@@ -1,7 +1,7 @@
 # AmblyoBye Browser (Meta Quest 弱視訓練 VR 瀏覽器)
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.10-green.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
+[![Version](https://img.shields.io/badge/version-1.0.11-green.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
 [![Platform](https://img.shields.io/badge/Meta_Quest-2%20%7C%203%20%7C%203S-purple.svg)](https://github.com/joeynan-source/AmblyoBye-Browser/releases)
 
 > **致謝與獨立開發聲明 / Acknowledgements & Independence Notice**  
@@ -45,11 +45,11 @@
 
 ## 安裝至 Meta Quest
 
-前往本專案的 **Releases** 頁面下載最新版 `AmblyoByeBrowser-v1.0.10.apk`。
+前往本專案的 **Releases** 頁面下載最新版 `AmblyoByeBrowser-v1.0.11.apk`。
 安裝至 Meta Quest
 
-1. 接上 USB 線後，安裝Sidequest，使用 SideQuest 直接拖曳安裝編譯好的 AmblyoByeBrowser-v1.0.10.apk。
-2. 或是接上 USB 線後，安裝Windows 版 SDK Platform-Tools，將AmblyoByeBrowser-v1.0.10.apk檔案放進platform-tools-latest-windows\platform-tools資料夾，在終端機執行：adb install -r AmblyoByeBrowser-v1.0.10.apk
+1. 接上 USB 線後，安裝Sidequest，使用 SideQuest 直接拖曳安裝編譯好的 AmblyoByeBrowser-v1.0.11.apk。
+2. 或是接上 USB 線後，安裝Windows 版 SDK Platform-Tools，將AmblyoByeBrowser-v1.0.11.apk檔案放進platform-tools-latest-windows\platform-tools資料夾，在終端機執行：adb install -r AmblyoByeBrowser-v1.0.11.apk
 3. 安裝後，在 Quest 頭顯內的 **應用程式庫 → 未知來源 (Unknown Sources)** 找到 **AmblyoBye Browser** 啟動即可。
 ---
 
