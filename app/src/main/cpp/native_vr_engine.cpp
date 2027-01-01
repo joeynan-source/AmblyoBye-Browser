@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <random>
@@ -136,11 +137,15 @@ public:
     jmethodID midOnSessionEnded = nullptr;
 
     std::atomic<bool> running{false};
+    std::atomic<bool> stopRequested{false};
     std::atomic<bool> paused{false};
     std::atomic<bool> exitRequestedByRuntime{false};
     std::atomic<bool> controlPanelVisible{true};
     std::atomic<bool> recenterRequested{true};
     std::thread renderThread;
+    std::mutex exitMutex;
+    std::condition_variable exitCv;
+    bool threadExited = true;
 
     std::mutex therapyMutex;
     TherapyState therapy;
@@ -164,7 +169,7 @@ public:
     XrSpace appSpace = XR_NULL_HANDLE;
     XrSpace viewSpace = XR_NULL_HANDLE;
     XrSessionState sessionState = XR_SESSION_STATE_UNKNOWN;
-    bool sessionRunning = false;
+    std::atomic<bool> sessionRunning{false};
     bool isSrgbSwapchain = false;
 
     std::vector<XrViewConfigurationView> viewConfigViews;
@@ -282,11 +287,16 @@ public:
             SetDefaultFlipMatrix(controlTexMatrix);
         }
         recenterRequested.store(true);
+        stopRequested.store(false);
         exitRequestedByRuntime.store(false);
         hasInitialPlacement = false;
         handStates[0] = {};
         handStates[1] = {};
 
+        {
+            std::lock_guard<std::mutex> elk(exitMutex);
+            threadExited = false;
+        }
         running.store(true);
         renderThread = std::thread(&AmblyoByeVrEngine::ThreadMain, this);
         return true;
@@ -297,10 +307,11 @@ public:
         jobject refToDelete = nullptr;
         {
             std::lock_guard<std::mutex> lock(lifecycleMutex);
+            stopRequested.store(true);
             running.store(false);
             {
                 std::lock_guard<std::mutex> slk(sessionMutex);
-                if (xrSession != XR_NULL_HANDLE && sessionRunning) {
+                if (xrSession != XR_NULL_HANDLE && sessionRunning.load()) {
                     xrRequestExitSession(xrSession);
                 }
             }
@@ -309,11 +320,26 @@ public:
             }
         }
         if (threadToJoin.joinable()) {
-            threadToJoin.join();
+            bool exitedCleanly = false;
+            {
+                std::unique_lock<std::mutex> elk(exitMutex);
+                exitedCleanly = exitCv.wait_for(
+                    elk,
+                    std::chrono::milliseconds(1500),
+                    [this]() { return threadExited; }
+                );
+            }
+            if (exitedCleanly) {
+                threadToJoin.join();
+            } else {
+                LOGW("Render thread did not exit within 1500ms during Stop(); detaching to prevent UI ANR");
+                threadToJoin.detach();
+            }
         }
         {
             std::lock_guard<std::mutex> lock(lifecycleMutex);
-            if (!running.load() && activityGlobalRef) {
+            std::lock_guard<std::mutex> elk(exitMutex);
+            if (!running.load() && threadExited && activityGlobalRef) {
                 refToDelete = activityGlobalRef;
                 activityGlobalRef = nullptr;
             }
@@ -795,16 +821,22 @@ private:
                 sessionState = sc->state;
                 LOGI("OpenXR session state -> %d", sessionState);
                 if (sessionState == XR_SESSION_STATE_READY) {
-                    XrSessionBeginInfo beginInfo{XR_TYPE_SESSION_BEGIN_INFO};
-                    beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-                    if (XR_SUCCEEDED(xrBeginSession(xrSession, &beginInfo))) {
-                        sessionRunning = true;
+                    if (!stopRequested.load()) {
+                        XrSessionBeginInfo beginInfo{XR_TYPE_SESSION_BEGIN_INFO};
+                        beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                        if (XR_SUCCEEDED(xrBeginSession(xrSession, &beginInfo))) {
+                            sessionRunning.store(true);
+                        }
                     }
                 } else if (sessionState == XR_SESSION_STATE_STOPPING) {
-                    sessionRunning = false;
-                    xrEndSession(xrSession);
+                    if (sessionRunning.exchange(false)) {
+                        xrEndSession(xrSession);
+                    }
                 } else if (sessionState == XR_SESSION_STATE_EXITING ||
                            sessionState == XR_SESSION_STATE_LOSS_PENDING) {
+                    if (sessionRunning.exchange(false) && xrSession != XR_NULL_HANDLE) {
+                        xrEndSession(xrSession);
+                    }
                     exitRequestedByRuntime.store(true);
                     running.store(false);
                 }
@@ -1044,10 +1076,30 @@ private:
     void RenderFrame(JNIEnv* env) {
         XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState frameState{XR_TYPE_FRAME_STATE};
-        if (XR_FAILED(xrWaitFrame(xrSession, &waitInfo, &frameState))) return;
+        const XrResult waitRes = xrWaitFrame(xrSession, &waitInfo, &frameState);
+        if (XR_FAILED(waitRes)) {
+            LOGW("xrWaitFrame failed: %d", waitRes);
+            if (waitRes == XR_ERROR_SESSION_LOST || waitRes == XR_ERROR_INSTANCE_LOST) {
+                exitRequestedByRuntime.store(true);
+                running.store(false);
+            } else if (waitRes == XR_ERROR_SESSION_NOT_RUNNING) {
+                sessionRunning.store(false);
+            }
+            return;
+        }
 
         XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
-        if (XR_FAILED(xrBeginFrame(xrSession, &beginInfo))) return;
+        const XrResult beginRes = xrBeginFrame(xrSession, &beginInfo);
+        if (XR_FAILED(beginRes)) {
+            LOGW("xrBeginFrame failed: %d", beginRes);
+            if (beginRes == XR_ERROR_SESSION_LOST || beginRes == XR_ERROR_INSTANCE_LOST) {
+                exitRequestedByRuntime.store(true);
+                running.store(false);
+            } else if (beginRes == XR_ERROR_SESSION_NOT_RUNNING) {
+                sessionRunning.store(false);
+            }
+            return;
+        }
 
         TherapyState curTherapy;
         {
@@ -1298,8 +1350,15 @@ private:
         if (viewSpace != XR_NULL_HANDLE) { xrDestroySpace(viewSpace); viewSpace = XR_NULL_HANDLE; }
         {
             std::lock_guard<std::mutex> slk(sessionMutex);
-            sessionRunning = false;
-            if (xrSession != XR_NULL_HANDLE) { xrDestroySession(xrSession); xrSession = XR_NULL_HANDLE; }
+            if (xrSession != XR_NULL_HANDLE) {
+                if (sessionRunning.exchange(false)) {
+                    xrEndSession(xrSession);
+                }
+                xrDestroySession(xrSession);
+                xrSession = XR_NULL_HANDLE;
+            } else {
+                sessionRunning.store(false);
+            }
         }
         if (xrInstance != XR_NULL_HANDLE) { xrDestroyInstance(xrInstance); xrInstance = XR_NULL_HANDLE; }
         xrSystemId = XR_NULL_SYSTEM_ID;
@@ -1319,11 +1378,20 @@ private:
         }
     }
 
+    void SignalThreadExited() {
+        {
+            std::lock_guard<std::mutex> elk(exitMutex);
+            threadExited = true;
+        }
+        exitCv.notify_all();
+    }
+
     void ThreadMain() {
         JNIEnv* env = nullptr;
         if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
             LOGE("AttachCurrentThread failed");
             running.store(false);
+            SignalThreadExited();
             return;
         }
 
@@ -1332,6 +1400,7 @@ private:
             Cleanup();
             running.store(false);
             vm->DetachCurrentThread();
+            SignalThreadExited();
             return;
         }
 
@@ -1340,6 +1409,7 @@ private:
             Cleanup();
             running.store(false);
             vm->DetachCurrentThread();
+            SignalThreadExited();
             return;
         }
 
@@ -1348,25 +1418,38 @@ private:
             Cleanup();
             running.store(false);
             vm->DetachCurrentThread();
+            SignalThreadExited();
             return;
         }
 
-        while (running.load()) {
+        while (running.load() && !stopRequested.load()) {
             PollEvents();
-            if (sessionRunning) {
+            if (stopRequested.load() || !running.load()) break;
+            if (sessionRunning.load()) {
                 RenderFrame(env);
             } else {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
 
+        // Drain pending STOPPING event briefly so xrEndSession runs cleanly before destroying session
+        if (stopRequested.load() && sessionRunning.load() && xrInstance != XR_NULL_HANDLE) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+            while (sessionRunning.load() && std::chrono::steady_clock::now() < deadline) {
+                PollEvents();
+                if (!sessionRunning.load()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+        }
+
         Cleanup();
         running.store(false);
-        if (exitRequestedByRuntime.load() && activityGlobalRef && midOnSessionEnded) {
+        if (exitRequestedByRuntime.load() && !stopRequested.load() && activityGlobalRef && midOnSessionEnded) {
             env->CallVoidMethod(activityGlobalRef, midOnSessionEnded);
             ClearJniException(env);
         }
         vm->DetachCurrentThread();
+        SignalThreadExited();
     }
 };
 

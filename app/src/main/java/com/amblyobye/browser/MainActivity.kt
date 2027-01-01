@@ -8,6 +8,7 @@ import android.hardware.display.VirtualDisplay
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceView
@@ -81,12 +82,17 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     }
 
     override fun onDestroy() {
+        val shouldKillProcess = isFinishing
         isDestroyedFlag.set(true)
         isActivityPaused = true
         mainHandler.removeCallbacksAndMessages(null)
-        NativeBridge.nativeStop()
         teardownVirtualDisplays()
+        NativeBridge.nativeStop()
         super.onDestroy()
+        if (shouldKillProcess) {
+            // Ensure Quest cleanly terminates any lingering OpenXR/WebView threads on explicit exit
+            Process.killProcess(Process.myPid())
+        }
     }
 
     // Called from native OpenXR render thread via JNI
@@ -103,6 +109,7 @@ class MainActivity : Activity(), VrControlPresentation.ControlListener {
     // Called from native OpenXR render thread via JNI on every rendered frame
     @Suppress("unused")
     fun updateSurfaceTextures() {
+        if (isDestroyedFlag.get()) return
         synchronized(surfaceLock) {
             if (browserFrameAvailable.compareAndSet(true, false)) {
                 try {
