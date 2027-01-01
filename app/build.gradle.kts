@@ -12,8 +12,8 @@ android {
         applicationId = "com.amblyobye.browser"
         minSdk = 29
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.0.11"
+        versionCode = 13
+        versionName = "1.0.12"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -71,6 +71,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.webkit:webkit:1.11.0")
     implementation("org.khronos.openxr:openxr_loader_for_android:1.1.41")
     testImplementation("junit:junit:4.13.2")
 }

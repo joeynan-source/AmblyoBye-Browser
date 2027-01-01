@@ -21,6 +21,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ProgressBar
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 
 class VrBrowserPresentation(
     context: Context,
@@ -51,10 +53,6 @@ class VrBrowserPresentation(
         private const val VR_WEB_TAP_SLOP_PX = 56f
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-        // Desktop Firefox UA suppresses Chromium WebView's Sec-CH-UA "Android WebView" hint
-        // so accounts.google.com allows sign-in reliably.
-        private const val GOOGLE_AUTH_UA =
-            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
         private const val JS_FIND_ACTIVE_ELEMENT = """
             var el = document.activeElement;
@@ -79,19 +77,6 @@ class VrBrowserPresentation(
         private fun isAllowedScheme(url: String): Boolean {
             return url.startsWith("https://", ignoreCase = true) ||
                 url.startsWith("http://", ignoreCase = true)
-        }
-
-        private fun isGoogleAuthUrl(uri: android.net.Uri?): Boolean {
-            val host = uri?.host?.lowercase() ?: return false
-            if (host == "accounts.google.com" ||
-                host == "accounts.youtube.com" ||
-                host.endsWith(".accounts.google.com")
-            ) {
-                return true
-            }
-            val path = uri.path?.lowercase().orEmpty()
-            return (host == "youtube.com" || host.endsWith(".youtube.com")) &&
-                path.startsWith("/signin")
         }
     }
 
@@ -125,6 +110,9 @@ class VrBrowserPresentation(
             safeBrowsingEnabled = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = DESKTOP_UA
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet())
+            }
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -133,26 +121,7 @@ class VrBrowserPresentation(
                 request: WebResourceRequest?
             ): Boolean {
                 val url = request?.url?.toString() ?: return true
-                if (!isAllowedScheme(url)) return true
-
-                if (request.isForMainFrame) {
-                    val targetUri = request.url
-                    val currentUri = runCatching { android.net.Uri.parse(webView.url ?: "") }.getOrNull()
-                    val targetIsAuth = isGoogleAuthUrl(targetUri)
-                    val currentIsAuth = isGoogleAuthUrl(currentUri)
-
-                    if (targetIsAuth && !currentIsAuth && webView.settings.userAgentString != GOOGLE_AUTH_UA) {
-                        webView.settings.userAgentString = GOOGLE_AUTH_UA
-                        view?.loadUrl(url)
-                        return true
-                    }
-                    if (!targetIsAuth && currentIsAuth && webView.settings.userAgentString != DESKTOP_UA) {
-                        webView.settings.userAgentString = DESKTOP_UA
-                        view?.loadUrl(url)
-                        return true
-                    }
-                }
-                return false
+                return !isAllowedScheme(url)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -280,10 +249,8 @@ class VrBrowserPresentation(
         webView.reload()
     }
 
-    private fun dispatchSyntheticTap(normX: Float, normY: Float) {
+    private fun dispatchSyntheticTapPx(x: Float, y: Float) {
         if (isDestroyed) return
-        val x = normX.coerceIn(0f, 1f) * displayWidth
-        val y = normY.coerceIn(0f, 1f) * displayHeight
         val downTime = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
         down.source = InputDevice.SOURCE_TOUCHSCREEN
@@ -302,77 +269,83 @@ class VrBrowserPresentation(
             return
         }
         webView.requestFocus()
-        // Element.requestFullscreen() requires a real trusted user gesture inside WebView.
-        // Locate the player's fullscreen button (or video center), dispatch a real MotionEvent tap
-        // to grant Chromium user activation, then verify/trigger fullscreen if needed.
-        val locateJs = """
+        // Inject a temporary transparent button at (0,0) and tap it with a real MotionEvent.
+        // This grants Chromium a real trusted user gesture WITHOUT ever touching the <video>
+        // element (so playing video is never paused).
+        val armJs = """
             (function() {
                 if (document.fullscreenElement || document.webkitFullscreenElement) {
                     if (document.exitFullscreen) document.exitFullscreen();
                     else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
                     return "EXITED";
                 }
-                var w = window.innerWidth || 1;
-                var h = window.innerHeight || 1;
-                var btn = document.querySelector(
-                    '.ytp-fullscreen-button, .bpx-player-ctrl-full, .vjs-fullscreen-control, button[aria-label*="全螢幕"], button[aria-label*="Full screen"], button[title*="全螢幕"], button[title*="Full screen"]'
-                );
-                if (btn) {
-                    var r = btn.getBoundingClientRect();
-                    if (r && r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < w && r.top < h) {
-                        return ((r.left + r.width * 0.5) / w) + "," + ((r.top + r.height * 0.5) / h) + ",BTN";
+                var old = document.getElementById('__ab_fs_trigger');
+                if (old) old.remove();
+                var trigger = document.createElement('button');
+                trigger.id = '__ab_fs_trigger';
+                trigger.type = 'button';
+                trigger.setAttribute('aria-hidden', 'true');
+                trigger.style.cssText = 'position:fixed;left:0;top:0;width:64px;height:64px;opacity:0;border:0;margin:0;padding:0;z-index:2147483647;background:transparent;';
+                var runFs = function(e) {
+                    if (e) { e.stopPropagation(); e.preventDefault(); }
+                    trigger.remove();
+                    var videos = Array.prototype.slice.call(document.querySelectorAll('video'));
+                    var bestVideo = null;
+                    var bestScore = -1;
+                    for (var i = 0; i < videos.length; i++) {
+                        var v = videos[i];
+                        var r = v.getBoundingClientRect();
+                        if (!r || r.width < 100 || r.height < 60) continue;
+                        var score = (r.width * r.height) + (v.paused ? 0 : 10000000);
+                        if (score > bestScore) { bestScore = score; bestVideo = v; }
                     }
-                }
-                var video = document.querySelector('video');
-                if (video) {
-                    var vr = video.getBoundingClientRect();
-                    if (vr && vr.width > 0 && vr.height > 0) {
-                        return ((vr.left + vr.width * 0.5) / w) + "," + ((vr.top + vr.height * 0.5) / h) + ",VID";
+                    var player = bestVideo
+                        ? (bestVideo.closest('#movie_player, .html5-video-player, .bpx-player-video-area, .video-js') || bestVideo)
+                        : null;
+                    if (player) {
+                        var btn = player.querySelector(
+                            '.ytp-fullscreen-button, .bpx-player-ctrl-full, .vjs-fullscreen-control, button[aria-label*="全螢幕"], button[aria-label*="Full screen"]'
+                        );
+                        if (btn) {
+                            var br = btn.getBoundingClientRect();
+                            if (br && br.width > 0 && br.height > 0) {
+                                btn.click();
+                                if (document.fullscreenElement || document.webkitFullscreenElement) return;
+                            }
+                        }
+                        try {
+                            if (player.requestFullscreen) { player.requestFullscreen(); return; }
+                            if (player.webkitRequestFullscreen) { player.webkitRequestFullscreen(); return; }
+                        } catch(_) {}
+                        if (bestVideo && bestVideo.webkitEnterFullscreen) {
+                            try { bestVideo.webkitEnterFullscreen(); return; } catch(_) {}
+                        }
                     }
-                }
-                return "NONE";
+                    var fallbackBtn = document.querySelector(
+                        '.ytp-fullscreen-button, .bpx-player-ctrl-full, .vjs-fullscreen-control'
+                    );
+                    if (fallbackBtn) fallbackBtn.click();
+                };
+                trigger.addEventListener('click', runFs, true);
+                document.documentElement.appendChild(trigger);
+                // Force synchronous layout so immediate synthetic MotionEvent hit-tests trigger reliably
+                trigger.getBoundingClientRect();
+                setTimeout(function() { if (trigger.isConnected) trigger.remove(); }, 1500);
+                return "ARMED";
             })();
         """.trimIndent()
 
-        webView.evaluateJavascript(locateJs) { raw ->
+        webView.evaluateJavascript(armJs) { raw ->
             if (isDestroyed || !::webView.isInitialized || customView != null) return@evaluateJavascript
-            val cleaned = raw?.trim('"').orEmpty()
-            if (cleaned == "EXITED" || cleaned == "NONE" || cleaned.isEmpty()) return@evaluateJavascript
-            val parts = cleaned.split(",")
-            val nx = parts.getOrNull(0)?.toFloatOrNull() ?: return@evaluateJavascript
-            val ny = parts.getOrNull(1)?.toFloatOrNull() ?: return@evaluateJavascript
-            if (!nx.isFinite() || !ny.isFinite()) return@evaluateJavascript
-
-            // Real trusted touch grants Chromium user activation AND clicks the fullscreen button directly
-            dispatchSyntheticTap(nx, ny)
-
-            // Fallback: if the tap only woke hidden controls or hit video center, trigger requestFullscreen
-            // now that Chromium has an active trusted user gesture.
-            webView.postDelayed({
-                if (isDestroyed || !::webView.isInitialized || customView != null) return@postDelayed
-                val fallbackJs = """
-                    (function() {
-                        if (document.fullscreenElement || document.webkitFullscreenElement) return;
-                        var btn = document.querySelector(
-                            '.ytp-fullscreen-button, .bpx-player-ctrl-full, .vjs-fullscreen-control, button[aria-label*="全螢幕"], button[aria-label*="Full screen"]'
-                        );
-                        if (btn) { btn.click(); return; }
-                        var video = document.querySelector('video');
-                        if (video) {
-                            var target = video.closest('#movie_player, .html5-video-player, .bpx-player-video-area') || video;
-                            if (target.requestFullscreen) target.requestFullscreen();
-                            else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
-                            else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-                        }
-                    })();
-                """.trimIndent()
-                webView.evaluateJavascript(fallbackJs, null)
-            }, 90L)
+            if (raw?.trim('"') == "ARMED") {
+                dispatchSyntheticTapPx(48f, 48f)
+            }
         }
     }
 
     fun pauseWebView() {
         if (isDestroyed || !::webView.isInitialized) return
+        CookieManager.getInstance().flush()
         webView.onPause()
     }
 
