@@ -51,8 +51,10 @@ class VrBrowserPresentation(
 
     companion object {
         private const val VR_WEB_TAP_SLOP_PX = 56f
+        // Desktop Firefox UA suppresses Chromium WebView's Sec-CH-UA "Android WebView" hint
+        // without mid-login UA switching (which broke Google OAuth redirects on first attempt).
         private const val DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0"
 
         private const val JS_FIND_ACTIVE_ELEMENT = """
             var el = document.activeElement;
